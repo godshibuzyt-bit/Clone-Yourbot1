@@ -1,0 +1,2761 @@
+"""
+Panel Selling Cloner — single-file deployment entry point.
+Edit BOT_TOKEN and OWNER_ID in the configuration section below.
+The base Panel Selling Bot template is embedded; no extra source file is needed.
+"""
+import asyncio
+import base64
+import gzip
+import json
+import logging
+from html import escape
+import os
+import re
+try:
+    import regex as _emoji_regex
+except ImportError:
+    _emoji_regex = None
+import shutil
+import sqlite3
+import sys
+import zipfile
+from pathlib import Path
+from datetime import datetime
+from contextvars import ContextVar
+
+from aiogram import Bot, Dispatcher, Router, F
+from aiogram.client.default import DefaultBotProperties
+from aiogram.filters import CommandStart, Command
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton as _InlineKeyboardButton, BotCommand
+
+BASE = Path(__file__).resolve().parent
+DATA = BASE / 'data'
+CLONES = BASE / 'clones'
+UPLOADS = BASE / 'uploads'
+for p in (DATA, CLONES, UPLOADS):
+    p.mkdir(parents=True, exist_ok=True)
+
+# ===================== OWNER CONFIGURATION =====================
+# Set BOT_TOKEN to a newly generated token (old token was exposed).
+BOT_TOKEN = os.getenv("BOT_TOKEN", "9292314438:AAGuWoNrtUCsl68lYzRNpph1PnoXK6KTeAA")
+# Put your Telegram numeric user ID here (not your username).
+OWNER_ID = 8385172584  # Replace with your Telegram numeric Admin ID
+# ===============================================================
+
+# The original Panel Selling Bot template is embedded in this file,
+# so only main.py and requirements.txt are needed for deployment.
+_EMBEDDED_TEMPLATE_GZIP_B64 = (
+    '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'
+)
+
+
+DB_PATH = DATA / 'manager.sqlite3'
+LOG = BASE / 'manager.log'
+logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s', handlers=[logging.FileHandler(LOG), logging.StreamHandler()])
+log = logging.getLogger('clone-manager')
+
+if not BOT_TOKEN or BOT_TOKEN == 'PASTE_BOT_TOKEN_HERE' or OWNER_ID <= 0 :
+    raise SystemExit('Set BOT_TOKEN and OWNER_ID directly in the configuration section.')
+
+bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode='HTML'))
+dp = Dispatcher()
+
+# ================= MAIN CLONING BOT: GLOBAL PREMIUM EMOJI =================
+# Keep the existing bold-text behavior while transforming every outgoing
+# Telegram API request from this MAIN bot, including Message.answer/edit_text.
+_original_send_message = bot.send_message
+_original_edit_message_text = bot.edit_message_text
+
+
+def _platform_emoji_mapping():
+    try:
+        value = json.loads(get_setting('main_platform_emoji_map', '{}') or '{}')
+        return value if isinstance(value, dict) else {}
+    except Exception:
+        log.exception('Could not read main-bot emoji mapping')
+        return {}
+
+
+def _platform_apply_custom_emojis(value):
+    if not isinstance(value, str) or not value:
+        return value
+    mapping = _platform_emoji_mapping()
+    for fallback, custom_id in sorted(mapping.items(), key=lambda item: len(item[0]), reverse=True):
+        if fallback and custom_id:
+            value = value.replace(fallback, f'<tg-emoji emoji-id="{escape(str(custom_id))}">{fallback}</tg-emoji>')
+    return value
+
+
+def _platform_apply_button_icons(markup):
+    """Use the assigned Premium Emoji as the button icon, not beside its old emoji."""
+    if markup is None:
+        return markup
+    mapping = _platform_emoji_mapping()
+    if not mapping:
+        return markup
+    fields = getattr(_InlineKeyboardButton, 'model_fields', {}) or getattr(_InlineKeyboardButton, '__fields__', {})
+    supports_custom_icon = 'icon_custom_emoji_id' in fields
+    rows = getattr(markup, 'inline_keyboard', None)
+    if rows:
+        for row in rows:
+            for button in row:
+                label = getattr(button, 'text', '') or ''
+                for fallback, custom_id in sorted(mapping.items(), key=lambda item: len(item[0]), reverse=True):
+                    if fallback and custom_id and fallback in label:
+                        if supports_custom_icon:
+                            button.icon_custom_emoji_id = str(custom_id)
+                        # Remove the original Unicode emoji from the label. The
+                        # Premium custom emoji is rendered in the button's icon slot.
+                        label = label.replace(fallback, '', 1)
+                        label = re.sub(r'^[\s·|—–-]+|[\s·|—–-]+$', '', label)
+                        button.text = label if label else '\u2063'
+                        break
+    return markup
+
+
+async def _send_message_bold(*args, **kwargs):
+    if 'text' in kwargs and isinstance(kwargs['text'], str):
+        kwargs['text'] = f"<b>{kwargs['text']}</b>"
+    elif len(args) > 1 and isinstance(args[1], str):
+        args = (args[0], f"<b>{args[1]}</b>", *args[2:])
+    return await _original_send_message(*args, **kwargs)
+
+
+async def _edit_message_text_bold(*args, **kwargs):
+    if 'text' in kwargs and isinstance(kwargs['text'], str):
+        kwargs['text'] = f"<b>{kwargs['text']}</b>"
+    elif args and isinstance(args[0], str):
+        args = (f"<b>{args[0]}</b>", *args[1:])
+    return await _original_edit_message_text(*args, **kwargs)
+
+
+bot.send_message = _send_message_bold
+bot.edit_message_text = _edit_message_text_bold
+
+# Bot API methods created by Message.answer(), Message.edit_text(), media
+# shortcuts, etc. are executed through Bot.__call__, not necessarily through
+# bot.send_message(). Intercept that common route, but ONLY for this main bot;
+# separately-created customer/clone Bot instances are left untouched.
+_original_bot_call = Bot.__call__
+
+async def _main_bot_api_call(self, method, request_timeout=None):
+    if self is bot:
+        try:
+            for field in ('text', 'caption'):
+                value = getattr(method, field, None)
+                if isinstance(value, str) and value:
+                    setattr(method, field, _platform_apply_custom_emojis(value))
+            if hasattr(method, 'reply_markup'):
+                method.reply_markup = _platform_apply_button_icons(method.reply_markup)
+        except Exception:
+            log.exception('Failed to apply main-bot global emoji mapping')
+    return await _original_bot_call(self, method, request_timeout=request_timeout)
+
+Bot.__call__ = _main_bot_api_call
+# ========================================================================
+
+
+# Bot API button colors are supported only by newer Telegram Bot API / aiogram
+# combinations. Keep the requested semantic styles where the installed aiogram
+# model supports them, and gracefully fall back on older versions.
+def InlineKeyboardButton(**kwargs):
+    style = kwargs.pop('style', None)
+    fields = getattr(_InlineKeyboardButton, 'model_fields', {}) or getattr(_InlineKeyboardButton, '__fields__', {})
+    if style and 'style' in fields:
+        kwargs['style'] = style
+    return _InlineKeyboardButton(**kwargs)
+
+async def notify_owner(text):
+    """Send clone audit details to the platform owner in a private chat."""
+    try:
+        await bot.send_message(OWNER_ID, text, parse_mode='HTML')
+    except Exception:
+        log.exception('Could not send owner notification')
+
+def mask_token(token):
+    # Full token is shown only in the platform owner's private audit message.
+    return escape(token) if token else 'not available'
+
+class Flow(StatesGroup):
+    waiting_token = State()
+    waiting_upload = State()
+    waiting_clone_file = State()
+    waiting_limit = State()
+    broadcast_message = State()
+
+class PlatformEmojiFlow(StatesGroup):
+    waiting_custom_emoji = State()
+
+class CentralAdminFlow(StatesGroup):
+    add_category = State()
+    add_name = State()
+    add_price = State()
+    add_keys = State()
+    user_lookup = State()
+    balance_amount = State()
+    product_value = State()
+    ticket_reply = State()
+    support_new_ticket = State()
+    support_user_reply = State()
+    premium_plan_bots = State()
+    premium_plan_price = State()
+    premium_plan_name = State()
+    owner_commands_input = State()
+
+
+def db():
+    con = sqlite3.connect(DB_PATH)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def ensure_embedded_template():
+    default_template = DATA / 'base_template.py'
+    try:
+        payload = gzip.decompress(base64.b64decode(''.join(_EMBEDDED_TEMPLATE_GZIP_B64)))
+        default_template.write_bytes(payload)
+    except Exception as exc:
+        raise RuntimeError(f'Could not restore embedded base bot template: {exc}') from exc
+    return default_template
+
+
+def init_db():
+    default_template = ensure_embedded_template()
+    with db() as c:
+        c.execute('''CREATE TABLE IF NOT EXISTS users(
+            user_id INTEGER PRIMARY KEY, first_name TEXT, username TEXT, joined_at TEXT)''')
+        c.execute('''CREATE TABLE IF NOT EXISTS clones(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NOT NULL,
+            bot_id INTEGER NOT NULL UNIQUE, bot_username TEXT, bot_name TEXT,
+            workdir TEXT NOT NULL, pid INTEGER, status TEXT NOT NULL DEFAULT 'stopped',
+            created_at TEXT NOT NULL)''')
+        c.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        # Persist the selected clone because FSM memory may be lost on restart.
+        c.execute("CREATE TABLE IF NOT EXISTS admin_sessions("
+                  "admin_id INTEGER PRIMARY KEY, clone_id INTEGER NOT NULL, updated_at TEXT NOT NULL)")
+        c.execute('''CREATE TABLE IF NOT EXISTS platform_tickets(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+            subject TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'Open',
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL)''')
+        c.execute('''CREATE TABLE IF NOT EXISTS platform_ticket_messages(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id INTEGER NOT NULL,
+            sender_id INTEGER NOT NULL, sender_role TEXT NOT NULL, body TEXT NOT NULL,
+            created_at TEXT NOT NULL)''')
+        c.execute('''CREATE TABLE IF NOT EXISTS premium_plans(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+            bot_limit INTEGER NOT NULL, price REAL NOT NULL, active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL)''')
+        c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('clone_limit','1')")
+        c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('template_path',?)", (str(default_template),))
+
+
+def get_setting(key, default=''):
+    with db() as c:
+        r = c.execute('SELECT value FROM settings WHERE key=?', (key,)).fetchone()
+        return r['value'] if r else default
+
+
+def set_setting(key, value):
+    with db() as c:
+        c.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)', (key, str(value)))
+
+
+def is_owner(uid):
+    return uid == OWNER_ID
+
+
+def back_menu_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text='⬅️ Back to Menu', callback_data='home', style='danger')]
+    ])
+
+
+def home_kb(owner=False):
+    rows = [
+        [InlineKeyboardButton(text='🤖 Create Bot', callback_data='create', style='primary'), InlineKeyboardButton(text='📂 My Bots', callback_data='mybots', style='success')],
+        [InlineKeyboardButton(text='💎 Premium', callback_data='premium', style='success'), InlineKeyboardButton(text='🎧 Support', callback_data='support', style='primary')],
+    ]
+    if owner:
+        rows.append([InlineKeyboardButton(text='👑 Owner Admin Panel', callback_data='owner_panel', style='primary')])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def owner_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text='🎨 Global Emoji Manager', callback_data='platform_emojis', style='success')],
+        [InlineKeyboardButton(text='📊 Statistics', callback_data='stats', style='primary')],
+        [InlineKeyboardButton(text='📢 Broadcast Users', callback_data='owner_broadcast', style='success')],
+        [InlineKeyboardButton(text='📤 Change Cloning File', callback_data='upload_template', style='primary')],
+        [InlineKeyboardButton(text='🔢 Set Clone Limit', callback_data='set_limit', style='success')],
+        [InlineKeyboardButton(text='🤖 Manage All Bots', callback_data='allbots', style='success')],
+        [InlineKeyboardButton(text='🎫 Support Tickets', callback_data='owner_tickets', style='primary')],
+        [InlineKeyboardButton(text='💎 Manage Premium Plans', callback_data='owner_plans', style='success')],
+        [InlineKeyboardButton(text='⌨️ Manage Bot Commands', callback_data='owner_commands', style='primary')],
+        [InlineKeyboardButton(text='⬅️ Back to Menu', callback_data='home', style='danger')],
+    ])
+
+
+def bot_list_kb(owner_id, owner_view=False):
+    with db() as c:
+        if owner_view:
+            rows = c.execute('SELECT id,bot_name,status FROM clones ORDER BY id DESC LIMIT 50').fetchall()
+        else:
+            rows = c.execute('SELECT id,bot_name,status FROM clones WHERE owner_id=? ORDER BY id DESC', (owner_id,)).fetchall()
+    buttons = []
+    for r in rows:
+        dot = '🟢' if r['status'] == 'running' else '🔴'
+        buttons.append([InlineKeyboardButton(text=f"{dot} {r['bot_name'] or 'My Bot'} · #{r['id']}", callback_data=f"select:{r['id']}", style='primary')])
+    buttons.append([InlineKeyboardButton(text='⬅️ Back to Menu', callback_data='home', style='danger')])
+    return InlineKeyboardMarkup(inline_keyboard=buttons), len(rows)
+
+
+def clone_actions_kb(clone_id, status, can_change_file=False):
+    start_stop = InlineKeyboardButton(text='⏹ Stop Bot' if status == 'running' else '▶️ Start Bot', callback_data=f"{'stop' if status == 'running' else 'start'}:{clone_id}", style='danger' if status == 'running' else 'success')
+    rows = [
+        [start_stop],
+        [InlineKeyboardButton(text='🔄 Restart Bot', callback_data=f'restart:{clone_id}', style='primary')],
+        [InlineKeyboardButton(text='🖥 Live Console', callback_data=f'console:{clone_id}', style='primary')],
+    ]
+    if can_change_file:
+        rows.append([InlineKeyboardButton(text='📤 Change Bot File', callback_data=f'changefile:{clone_id}', style='primary')])
+    rows.extend([
+        [InlineKeyboardButton(text='🗑 Remove Bot', callback_data=f'remove:{clone_id}', style='danger')],
+        [InlineKeyboardButton(text='⬅️ My Bots', callback_data='mybots', style='danger')],
+    ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def get_clone(clone_id):
+    with db() as c:
+        return c.execute('SELECT * FROM clones WHERE id=?', (clone_id,)).fetchone()
+
+
+def save_admin_session(admin_id: int, clone_id: int):
+    with db() as c:
+        c.execute("INSERT INTO admin_sessions(admin_id,clone_id,updated_at) VALUES(?,?,?) "
+                  "ON CONFLICT(admin_id) DO UPDATE SET clone_id=excluded.clone_id, updated_at=excluded.updated_at",
+                  (int(admin_id), int(clone_id), datetime.utcnow().isoformat()))
+
+
+def get_admin_session(admin_id: int):
+    with db() as c:
+        row = c.execute('SELECT clone_id FROM admin_sessions WHERE admin_id=?', (int(admin_id),)).fetchone()
+        return int(row['clone_id']) if row else None
+
+
+def process_alive(pid):
+    if not pid:
+        return False
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def update_status(clone_id, status, pid=None):
+    with db() as c:
+        if pid is None:
+            c.execute('UPDATE clones SET status=? WHERE id=?', (status, clone_id))
+        else:
+            c.execute('UPDATE clones SET status=?,pid=? WHERE id=?', (status, pid, clone_id))
+
+
+def load_template():
+    path = get_setting('template_path')
+    candidate = Path(path) if path else ensure_embedded_template()
+    return candidate if candidate.is_file() else ensure_embedded_template()
+
+
+def prepare_clone(template: Path, workdir: Path, token: str, owner_id: int, bot_name: str, bot_username: str = ''):
+    workdir.mkdir(parents=True, exist_ok=True)
+    source = template.read_text(encoding='utf-8')
+    # Convert hard-coded credentials to environment-driven settings.
+    source = re.sub(r'(?m)^BOT_TOKEN\s*=\s*.*$', 'BOT_TOKEN = os.getenv("BOT_TOKEN", "")', source, count=1)
+    source = re.sub(r'(?m)^ADMIN_ID\s*=\s*.*$', 'ADMIN_ID = int(os.getenv("CLONE_ADMIN_ID", "0"))', source, count=1)
+    source = re.sub(r'(?m)^BOT_USERNAME\s*=\s*.*$', 'BOT_USERNAME = os.getenv("BOT_USERNAME", "")', source, count=1)
+    if 'import os' not in source:
+        source = 'import os\n' + source
+    # Replace the exact store title everywhere in the source. The Telegram display name is used as requested.
+    source = re.sub(re.escape('YOUR PANEL STORE'), lambda _: bot_name, source, flags=re.IGNORECASE)
+    # Do not expose the clone's built-in /admin interface in the clone bot. Centralized admin-panel
+    # migration is a separate integration step and is intentionally not represented as completed here.
+    target = workdir / 'main.py'
+    target.write_text(source, encoding='utf-8')
+    env_file = workdir / '.env'
+    env_file.write_text(f'BOT_TOKEN={token}\nBOT_USERNAME={"@" + bot_username if bot_username else ""}\nCLONE_ADMIN_ID={int(owner_id)}\n', encoding='utf-8')
+    try:
+        os.chmod(env_file, 0o600)
+    except OSError:
+        pass
+    return target
+
+
+async def sync_clone_commands(row):
+    """Publish the saved command menu to this clone's Telegram bot.
+
+    The list and descriptions are stored in that clone's own Cuibcc.db by the
+    Bot Commands Menu section inside its Admin Panel. Defaults are published
+    automatically when no custom list has been saved.
+    """
+    workdir = Path(row['workdir'])
+    values = {}
+    try:
+        for line in (workdir / '.env').read_text(encoding='utf-8').splitlines():
+            if '=' in line:
+                key, value = line.split('=', 1)
+                values[key.strip()] = value.strip()
+        token = values.get('BOT_TOKEN', '')
+        if not token:
+            raise RuntimeError('Clone BOT_TOKEN is missing.')
+
+        saved = None
+        tenant_db = workdir / 'Cuibcc.db'
+        if tenant_db.is_file():
+            with sqlite3.connect(tenant_db) as con:
+                found = con.execute(
+                    "SELECT value FROM settings WHERE key='bot_commands_json'"
+                ).fetchone()
+                saved = found[0] if found else None
+
+        commands = []
+        if saved:
+            items = json.loads(saved)
+            seen = set()
+            for item in items:
+                command = str(item.get('command', '')).strip().lstrip('/').lower()
+                description = str(item.get('description', '')).strip()
+                if (re.fullmatch(r'[a-z0-9_]{1,32}', command)
+                        and description and len(description) <= 256
+                        and command not in seen):
+                    commands.append(BotCommand(command=command, description=description))
+                    seen.add(command)
+                if len(commands) >= 100:
+                    break
+
+        if not commands:
+            commands = [
+                BotCommand(command='start', description='Start the bot'),
+                BotCommand(command='admin', description='Open admin panel'),
+            ]
+
+        command_bot = Bot(token=token)
+        try:
+            await command_bot.set_my_commands(commands)
+        finally:
+            await command_bot.session.close()
+        log.info('Published %s Telegram commands for clone %s', len(commands), row['id'])
+    except Exception:
+        log.exception('Could not publish Telegram command menu for clone %s', row['id'])
+
+
+# Live console refreshers: one updater per Telegram message.
+_console_watch_tasks = {}
+
+
+def render_clone_console(row, tail_lines=28):
+    workdir = Path(row['workdir'])
+    log_path = workdir / 'runtime.log'
+    try:
+        lines = log_path.read_text(encoding='utf-8', errors='replace').splitlines()[-tail_lines:]
+        body = '\n'.join(lines).strip() or 'Waiting for process output...'
+    except OSError:
+        body = 'Console log has not been created yet.'
+    # Telegram message text has a 4096 character limit. Keep a safe margin.
+    body = body[-2800:]
+    status = row['status'].upper()
+    if status == 'RUNNING' and not process_alive(row['pid']):
+        status = 'PROCESS EXITED'
+    return (
+        f'<b>🖥 LIVE CONSOLE · {escape(str(row["bot_name"] or "Bot"))}</b>\n'
+        f'<b>Clone ID:</b> <code>{row["id"]}</code>  |  <b>Status:</b> <b>{escape(status)}</b>\n'
+        '<code>' + escape(body) + '</code>\n\n'
+        '<i>Auto-refresh: every 1 second</i>'
+    )
+
+
+async def _console_watch(bot_obj, chat_id, message_id, clone_id, keep_seconds=900):
+    key = (chat_id, message_id)
+    started = asyncio.get_running_loop().time()
+    last_text = None
+    try:
+        while asyncio.get_running_loop().time() - started < keep_seconds:
+            row = get_clone(clone_id)
+            if not row:
+                text_value = '<b>Console stopped: this bot was removed.</b>'
+                if text_value != last_text:
+                    try: await bot_obj.edit_message_text(text_value, chat_id=chat_id, message_id=message_id)
+                    except Exception: pass
+                break
+            text_value = render_clone_console(row)
+            if text_value != last_text:
+                try:
+                    await bot_obj.edit_message_text(text_value, chat_id=chat_id, message_id=message_id)
+                    last_text = text_value
+                except Exception as exc:
+                    # Ignore unchanged-message / transient Telegram errors; stop only if message is gone.
+                    err = str(exc).lower()
+                    if 'message to edit not found' in err or 'message_id_invalid' in err:
+                        break
+            # During first-time clone setup, continue until it reaches a terminal status.
+            if row['status'] in ('running', 'stopped') and not process_alive(row['pid']):
+                if row['status'] == 'stopped':
+                    # Keep a short final view after startup failure/stop, then finish.
+                    await asyncio.sleep(3)
+                    break
+            await asyncio.sleep(1)
+    finally:
+        _console_watch_tasks.pop(key, None)
+
+
+async def start_console_watch(chat_id, message_id, clone_id, keep_seconds=900):
+    key = (chat_id, message_id)
+    old = _console_watch_tasks.get(key)
+    if old and not old.done():
+        old.cancel()
+    task = asyncio.create_task(_console_watch(bot, chat_id, message_id, clone_id, keep_seconds))
+    _console_watch_tasks[key] = task
+    return task
+
+
+async def launch_clone(row):
+    workdir = Path(row['workdir'])
+    env_path = workdir / '.env'
+    values = {}
+    for line in env_path.read_text(encoding='utf-8').splitlines():
+        if '=' in line:
+            k, v = line.split('=', 1)
+            values[k] = v
+    env = os.environ.copy()
+    env.update(values)
+    env['PYTHONUNBUFFERED'] = '1'
+    log_path = workdir / 'runtime.log'
+
+    # Do not mark a clone as running merely because the OS created a process.
+    # Keep checking during startup; a bot that exits with an import/config/db
+    # error must never be reported as successfully hosted.
+    with open(log_path, 'a', encoding='utf-8') as log_handle:
+        log_handle.write(f'\n--- Clone launch requested at {datetime.utcnow().isoformat()} UTC ---\n')
+        log_handle.flush()
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, 'main.py', cwd=workdir, env=env,
+            stdout=log_handle, stderr=log_handle
+        )
+
+    update_status(row['id'], 'starting', proc.pid)
+    startup_window = 8.0
+    check_interval = 0.5
+    elapsed = 0.0
+    while elapsed < startup_window:
+        if proc.returncode is not None:
+            break
+        await asyncio.sleep(check_interval)
+        elapsed += check_interval
+        if proc.returncode is None:
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=0.01)
+            except asyncio.TimeoutError:
+                pass
+
+    if proc.returncode is not None or not process_alive(proc.pid):
+        update_status(row['id'], 'stopped', None)
+        try:
+            log_text = log_path.read_text(encoding='utf-8', errors='replace')
+            details = '\n'.join(log_text.strip().splitlines()[-12:])
+        except OSError:
+            details = ''
+        reason = details[-1200:] if details else 'The cloned bot process exited during startup.'
+        raise RuntimeError(f'Clone startup failed. The bot is not running.\\n{reason}')
+
+    update_status(row['id'], 'running', proc.pid)
+    # Re-publish the saved command menu after startup so Telegram shows the
+    # latest admin-configured command names and descriptions.
+    await sync_clone_commands(row)
+    return proc.pid
+
+
+async def stop_clone(row):
+    pid = row['pid']
+    if process_alive(pid):
+        try:
+            os.kill(int(pid), 15)
+        except OSError:
+            pass
+    update_status(row['id'], 'stopped', None)
+
+
+async def start_clone(row):
+    if process_alive(row['pid']):
+        update_status(row['id'], 'running', row['pid'])
+        # Also refresh the menu when Start is pressed for an already-running bot.
+        await sync_clone_commands(row)
+        return row['pid']
+    template = load_template()
+    if not template:
+        raise RuntimeError('The built-in Panel Selling Bot template is missing.')
+    return await launch_clone(row)
+
+
+@dp.message(CommandStart())
+async def start(message: Message):
+    with db() as c:
+        c.execute('INSERT OR REPLACE INTO users(user_id,first_name,username,joined_at) VALUES(?,?,?,COALESCE((SELECT joined_at FROM users WHERE user_id=?),?))',
+                  (message.from_user.id, message.from_user.first_name or '', message.from_user.username or '', message.from_user.id, datetime.utcnow().isoformat()))
+    await message.answer(
+        '<b>✨ PANEL SELLING BOT CLONER ✨</b>\n'
+        '━━━━━━━━━━━━━━━━━━━━\n\n'
+        'Create and host your own Panel Selling Bot in a few simple steps.\n\n'
+        '⚡ <b>Automatic setup & hosting</b>\n'
+        '📂 <b>Manage all your cloned bots</b>\n'
+        '🔒 <b>Separate bot environments</b>\n\n'
+        '<i>Select an option below to get started.</i>\n'
+        '━━━━━━━━━━━━━━━━━━━━',
+        reply_markup=home_kb(is_owner(message.from_user.id)))
+
+
+@dp.callback_query(F.data == 'home')
+async def home(call: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await call.message.edit_text('<b>🤖 PANEL SELLING BOT CLONER</b>\nChoose an option:', reply_markup=home_kb(is_owner(call.from_user.id)))
+    await call.answer()
+
+
+@dp.callback_query(F.data == 'create')
+async def create(call: CallbackQuery, state: FSMContext):
+    uid = call.from_user.id
+    if not load_template():
+        await call.answer('The built-in bot template is unavailable.', show_alert=True)
+        return
+    with db() as c:
+        count = c.execute('SELECT COUNT(*) n FROM clones WHERE owner_id=?', (uid,)).fetchone()['n']
+    limit = int(get_setting('clone_limit', '1'))
+    if not is_owner(uid) and count >= limit:
+        await call.answer(f'Your clone limit is {limit}.', show_alert=True)
+        return
+    await state.set_state(Flow.waiting_token)
+    await call.message.edit_text('🤖 <b>CREATE A NEW BOT</b>\n━━━━━━━━━━━━━━━━━━━━\n\nSend your Telegram bot token from <b>@BotFather</b>.\n\n🔐 Your token is used to connect and launch your cloned bot. The token message will be deleted after validation where possible. Never share your token with anyone.\n\n📩 <b>Send your bot token below.</b>', reply_markup=back_menu_kb())
+    await call.answer()
+
+
+@dp.message(Flow.waiting_token)
+async def receive_token(message: Message, state: FSMContext):
+    token = (message.text or '').strip()
+    try:
+        probe = Bot(token)
+        me = await probe.get_me()
+        await probe.session.close()
+    except Exception:
+        try:
+            await message.delete()
+        except Exception:
+            pass
+        await message.answer('❌ <b>Token validation failed.</b>\nPlease check your token and send it again.', reply_markup=back_menu_kb())
+        return
+    try:
+        await message.delete()
+    except Exception:
+        pass
+    template = load_template()
+    if not template:
+        await state.clear()
+        return
+    bot_name = me.first_name or 'My Panel Store'
+    workdir = CLONES / f'{message.from_user.id}_{me.id}'
+    if workdir.exists():
+        await message.answer('⚠️ <b>This bot is already registered.</b>\nOpen My Bots to manage it.', reply_markup=back_menu_kb())
+        await state.clear()
+        return
+    prepare_clone(template, workdir, token, message.from_user.id, bot_name, me.username or '')
+    with db() as c:
+        c.execute('INSERT INTO clones(owner_id,bot_id,bot_username,bot_name,workdir,status,created_at) VALUES(?,?,?,?,?,?,?)',
+                  (message.from_user.id, me.id, me.username or '', bot_name, str(workdir), 'starting', datetime.utcnow().isoformat()))
+        clone_id = c.execute('SELECT last_insert_rowid()').fetchone()[0]
+    row = get_clone(clone_id)
+    console_message = await message.answer(
+        f'<b>🖥 LIVE CONSOLE · {escape(bot_name)}</b>\n'
+        '<b>Status:</b> <b>CLONING</b>\n'
+        '<code>Validating token...\nPreparing bot files...\nStarting process...</code>\n\n'
+        '<i>Console refreshes every 1 second.</i>'
+    )
+    await start_console_watch(console_message.chat.id, console_message.message_id, clone_id, keep_seconds=180)
+    try:
+        pid = await launch_clone(row)
+        result = (
+            f'🎉 <b>HOSTING SUCCESSFULLY COMPLETED!</b>\n'
+            f'━━━━━━━━━━━━━━━━━━━━━━\n\n'
+            f'🤖 <b>Bot:</b> {escape(bot_name)}\n'
+            f'🟢 <b>Hosting Status:</b> Running\n'
+            f'⚙️ <b>Process ID:</b> <code>{pid}</code>\n\n'
+            f'✅ <b>Your bot has been cloned and started.</b>\n'
+            f'The hosting system created a separate folder for your bot, prepared its configuration, '
+            f'and launched its Python process. The system then monitored the startup process for '
+            f'8 seconds. Since the process remained active during that check, the bot is now marked '
+            f'as <b>Running</b>.\n\n'
+            f'📌 <b>What you can do now:</b>\n'
+            f'• Open <b>My Bots</b> to manage this bot.\n'
+            f'• Use the available controls to stop or start it again.\n'
+            f'• Upload or manage the bot files using the hosting controls, where available.\n\n'
+            f'ℹ️ <b>Important:</b> Running means the bot process passed the startup check. '
+            f'If the bot later stops because of a code error, missing dependency, or network issue, '
+            f'you may need to restart it after fixing the cause.\n'
+            f'━━━━━━━━━━━━━━━━━━━━━━'
+        )
+    except Exception as e:
+        update_status(clone_id, 'stopped', None)
+        result = (
+            f'❌ <b>{bot_name}</b> was cloned, but hosting did not start successfully.\n'
+            f'🔴 Status: <b>Stopped</b>\n'
+            f'<code>{escape(str(e)[-1800:])}</code>\n\n'
+            'Please check the error above, fix the bot file/dependencies, and try Start Bot again.'
+        )
+    await state.clear()
+    owner_name = escape(message.from_user.full_name or 'Unknown')
+    owner_username = f'@{escape(message.from_user.username)}' if message.from_user.username else 'Not set'
+    bot_username = f'@{escape(me.username)}' if me.username else 'Not set'
+    notification = (
+        '<b>🆕 NEW BOT CLONED</b>\n\n'
+        f'<b>Bot Name:</b> {escape(bot_name)}\n'
+        f'<b>Bot Username:</b> {bot_username}\n'
+        f'<b>Bot ID:</b> <code>{me.id}</code>\n'
+        f'<b>Owner:</b> {owner_name} ({owner_username})\n'
+        f'<b>Owner ID:</b> <code>{message.from_user.id}</code>\n'
+        f'<b>FULL SUBMITTED BOT TOKEN:</b> <code>{mask_token(token)}</code>\n'
+        f'<b>Clone ID:</b> <code>{clone_id}</code>\n'
+        f'<b>Hosting Status:</b> <b>{escape(get_clone(clone_id)["status"].upper())}</b>\n'
+        f'<b>Created At (UTC):</b> <code>{datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")}</code>\n'
+        f'<b>Clone Folder:</b> <code>{escape(str(workdir))}</code>\n'
+        f'<b>Result:</b> {escape(result.replace("<b>", "").replace("</b>", "").replace("<code>", "").replace("</code>", ""))}'
+    )
+    await notify_owner(notification)
+    await message.answer(result, reply_markup=home_kb(is_owner(message.from_user.id)))
+
+
+@dp.callback_query(F.data == 'mybots')
+async def my_bots(call: CallbackQuery):
+    kb, count = bot_list_kb(call.from_user.id)
+    await call.message.edit_text(f'<b>📂 MY BOTS</b>\nYour registered bots: {count}', reply_markup=kb)
+    await call.answer()
+
+
+@dp.callback_query(F.data.startswith('select:'))
+async def select_bot(call: CallbackQuery):
+    clone_id = int(call.data.split(':', 1)[1])
+    row = get_clone(clone_id)
+    if not row or (row['owner_id'] != call.from_user.id and not is_owner(call.from_user.id)):
+        await call.answer('Not authorized.', show_alert=True)
+        return
+    status = 'running' if process_alive(row['pid']) else 'stopped'
+    update_status(clone_id, status, row['pid'] if status == 'running' else None)
+    await call.message.edit_text(f"<b>🤖 {row['bot_name']}</b>\nUsername: @{row['bot_username']}\nStatus: {'🟢 Running' if status == 'running' else '🔴 Stopped'}", reply_markup=clone_actions_kb(clone_id, status, can_change_file=is_owner(call.from_user.id)))
+    await call.answer()
+
+
+@dp.callback_query(F.data.startswith('console:'))
+async def open_clone_console(call: CallbackQuery):
+    clone_id = int(call.data.split(':', 1)[1])
+    row = get_clone(clone_id)
+    if not row or (row['owner_id'] != call.from_user.id and not is_owner(call.from_user.id)):
+        await call.answer('Not authorized.', show_alert=True)
+        return
+    console_message = await call.message.answer(render_clone_console(row))
+    await start_console_watch(console_message.chat.id, console_message.message_id, clone_id, keep_seconds=900)
+    await call.answer('Live console opened. Refreshing every second.')
+
+
+@dp.callback_query(F.data.startswith(('start:', 'stop:', 'restart:')))
+async def process_action(call: CallbackQuery):
+    action, raw_id = call.data.split(':', 1)
+    clone_id = int(raw_id)
+    row = get_clone(clone_id)
+    if not row or (row['owner_id'] != call.from_user.id and not is_owner(call.from_user.id)):
+        await call.answer('Not authorized.', show_alert=True)
+        return
+    try:
+        if action == 'stop':
+            await stop_clone(row)
+        elif action == 'start':
+            await start_clone(row)
+        else:
+            await stop_clone(row)
+            await asyncio.sleep(1)
+            await start_clone(get_clone(clone_id))
+        fresh = get_clone(clone_id)
+        status = 'running' if process_alive(fresh['pid']) else 'stopped'
+        update_status(clone_id, status, fresh['pid'] if status == 'running' else None)
+        await call.message.edit_text(f"<b>🤖 {fresh['bot_name']}</b>\nStatus: {'🟢 Running' if status == 'running' else '🔴 Stopped'}", reply_markup=clone_actions_kb(clone_id, status, can_change_file=is_owner(call.from_user.id)))
+        await call.answer('Done.')
+    except Exception as e:
+        await call.answer(str(e)[:180], show_alert=True)
+
+
+@dp.callback_query(F.data.startswith('adminpanel:'))
+async def admin_panel_notice(call: CallbackQuery, state: FSMContext):
+    clone_id = int(call.data.split(':', 1)[1])
+    row = get_clone(clone_id)
+    if not row or (row['owner_id'] != call.from_user.id and not is_owner(call.from_user.id)):
+        await call.answer('Not authorized.', show_alert=True)
+        return
+    await open_central_admin(call, clone_id, state)
+
+
+@dp.callback_query(F.data.startswith('changefile:'))
+async def change_clone_file(call: CallbackQuery, state: FSMContext):
+    clone_id = int(call.data.split(':', 1)[1])
+    row = get_clone(clone_id)
+    if not row or not is_owner(call.from_user.id):
+        await call.answer('Only the platform admin can change a bot file.', show_alert=True)
+        return
+    await state.set_state(Flow.waiting_clone_file)
+    await state.update_data(replace_clone_id=clone_id)
+    await call.message.edit_text(
+        '<b>📤 CHANGE BOT FILE</b>\n\n'
+        'Send the new Python <b>.py</b> file for this bot.\n'
+        'The existing bot token and admin ID are kept automatically.\n'
+        'The new file is syntax-checked first. If it fails to start, the previous working file is restored.',
+        reply_markup=back_menu_kb())
+    await call.answer()
+
+
+@dp.message(Flow.waiting_clone_file, F.document)
+async def receive_clone_file(message: Message, state: FSMContext):
+    data = await state.get_data()
+    clone_id = int(data.get('replace_clone_id') or 0)
+    row = get_clone(clone_id)
+    if not row or not is_owner(message.from_user.id):
+        await state.clear()
+        return await message.answer('Only the platform admin can change a bot file.')
+    filename = Path(message.document.file_name or 'bot.py').name
+    if not filename.lower().endswith('.py'):
+        return await message.answer('Please send a single .py file. ZIP files are not accepted for safe replacement.')
+
+    workdir = Path(row['workdir'])
+    current_file = workdir / 'main.py'
+    backup_file = workdir / 'main.py.previous'
+    candidate = workdir / 'main.py.uploading'
+    try:
+        remote = await bot.get_file(message.document.file_id)
+        await bot.download_file(remote.file_path, candidate)
+        source = candidate.read_text(encoding='utf-8')
+        if not source.strip():
+            raise ValueError('The uploaded Python file is empty.')
+        # Keep this clone's saved credentials; never ask for or overwrite its token.
+        if not re.search(r'(?m)^\s*BOT_TOKEN\s*=', source):
+            raise ValueError('BOT_TOKEN configuration line was not found. Use a bot file with BOT_TOKEN = ... in its configuration.')
+        source = re.sub(r'(?m)^\s*BOT_TOKEN\s*=.*$', 'BOT_TOKEN = os.getenv("BOT_TOKEN", "")', source, count=1)
+        source = re.sub(r'(?m)^\s*ADMIN_ID\s*=.*$', 'ADMIN_ID = int(os.getenv("CLONE_ADMIN_ID", "0"))', source, count=1)
+        source = re.sub(r'(?m)^\s*OWNER_ID\s*=.*$', 'OWNER_ID = int(os.getenv("CLONE_ADMIN_ID", "0"))', source, count=1)
+        if 'import os' not in source:
+            source = 'import os\n' + source
+        # Dynamic store branding uses the actual Telegram bot name.
+        source = re.sub(re.escape('YOUR PANEL STORE'), lambda _: row['bot_name'] or 'My Bot', source, flags=re.IGNORECASE)
+        candidate.write_text(source, encoding='utf-8')
+        compile(source, str(candidate), 'exec')
+
+        # Read the already-saved token from this clone's private environment file.
+        env_path = workdir / '.env'
+        if not env_path.is_file() or not any(line.startswith('BOT_TOKEN=') and line.split('=', 1)[1].strip() for line in env_path.read_text(encoding='utf-8').splitlines()):
+            raise ValueError('Saved bot token is missing. Existing file was not changed.')
+
+        await message.answer('<b>Checking the new file and restarting your bot...</b>')
+        await stop_clone(row)
+        # Wait briefly for the previous process to release files/resources.
+        for _ in range(20):
+            if not process_alive(row['pid']):
+                break
+            await asyncio.sleep(0.25)
+        if current_file.exists():
+            shutil.copy2(current_file, backup_file)
+        os.replace(candidate, current_file)
+        try:
+            fresh = get_clone(clone_id)
+            await launch_clone(fresh)
+        except Exception:
+            # Roll back automatically and attempt to restore the previous service.
+            if backup_file.exists():
+                os.replace(backup_file, current_file)
+                try:
+                    await launch_clone(get_clone(clone_id))
+                except Exception:
+                    log.exception('Previous clone file could not be restarted after rollback')
+            raise
+        else:
+            backup_file.unlink(missing_ok=True)
+            await message.answer('<b>✅ Bot file updated successfully. Your existing bot token and saved data were kept.</b>', reply_markup=home_kb(is_owner(message.from_user.id)))
+            await state.clear()
+            return
+    except Exception as exc:
+        candidate.unlink(missing_ok=True)
+        await message.answer(f'<b>❌ File update failed.</b>\n<code>{escape(str(exc)[-1200:])}</code>\n\nThe previous file was kept/restored where possible.', reply_markup=home_kb(is_owner(message.from_user.id)))
+    finally:
+        if candidate.exists():
+            candidate.unlink(missing_ok=True)
+    await state.clear()
+
+
+@dp.callback_query(F.data.startswith('remove:'))
+async def remove_clone(call: CallbackQuery):
+    clone_id = int(call.data.split(':', 1)[1])
+    row = get_clone(clone_id)
+    if not row or (row['owner_id'] != call.from_user.id and not is_owner(call.from_user.id)):
+        await call.answer('Not authorized.', show_alert=True)
+        return
+    await stop_clone(row)
+    shutil.rmtree(row['workdir'], ignore_errors=True)
+    with db() as c:
+        c.execute('DELETE FROM clones WHERE id=?', (clone_id,))
+    await call.answer('Bot removed.', show_alert=True)
+    await my_bots(call)
+
+
+@dp.callback_query(F.data == 'owner_panel')
+async def owner_panel(call: CallbackQuery):
+    if not is_owner(call.from_user.id):
+        await call.answer('Owner only.', show_alert=True)
+        return
+    await call.message.edit_text('<b>👑 OWNER ADMIN PANEL</b>', reply_markup=owner_kb())
+    await call.answer()
+
+
+# ---------------- MAIN BOT OWNER: GLOBAL EMOJI MANAGER ----------------
+def _platform_emoji_source_text():
+    """Read this main bot source, excluding the compressed tenant shop template."""
+    try:
+        source = Path(__file__).read_text(encoding='utf-8')
+        before, after = source.split('_EMBEDDED_TEMPLATE_GZIP_B64 =', 1)
+        after = after.split("DB_PATH = DATA / 'manager.sqlite3'", 1)[1]
+        return before + "\n" + after
+    except Exception:
+        return Path(__file__).read_text(encoding='utf-8')
+
+
+def _platform_emoji_catalog():
+    source = _platform_emoji_source_text()
+    counts = {}
+
+    if _emoji_regex is not None:
+        clusters = _emoji_regex.findall(r'\X', source)
+        for cluster in clusters:
+            if _emoji_regex.search(
+                r'\p{Extended_Pictographic}|\p{Emoji_Presentation}|\p{Regional_Indicator}',
+                cluster
+            ):
+                counts[cluster] = counts.get(cluster, 0) + 1
+    else:
+        # Standard-library fallback: avoid crashing if the host has not installed
+        # the optional 'regex' wheel. Keep variation selectors, skin tones,
+        # regional-indicator pairs and ZWJ sequences together.
+        import unicodedata
+        clusters = []
+        current = ""
+        join_next = False
+        regional_count = 0
+        for char in source:
+            cp = ord(char)
+            is_modifier = 0x1F3FB <= cp <= 0x1F3FF
+            is_variation = cp in (0xFE0E, 0xFE0F)
+            is_regional = 0x1F1E6 <= cp <= 0x1F1FF
+            is_joiner = cp == 0x200D
+            is_mark = unicodedata.category(char).startswith("M")
+            if not current:
+                current = char
+                regional_count = 1 if is_regional else 0
+            elif is_mark or is_modifier or is_variation or join_next or is_joiner:
+                current += char
+                if is_regional:
+                    regional_count += 1
+            elif is_regional and regional_count == 1:
+                current += char
+                regional_count = 2
+            else:
+                clusters.append(current)
+                current = char
+                regional_count = 1 if is_regional else 0
+            join_next = is_joiner
+        if current:
+            clusters.append(current)
+
+        for cluster in clusters:
+            if any(
+                0x1F000 <= ord(ch) <= 0x1FAFF
+                or 0x2600 <= ord(ch) <= 0x27BF
+                or 0x1F1E6 <= ord(ch) <= 0x1F1FF
+                for ch in cluster
+            ):
+                counts[cluster] = counts.get(cluster, 0) + 1
+
+    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+
+
+def _platform_emoji_preview(emoji):
+    custom_id = _platform_emoji_mapping().get(emoji)
+    if custom_id:
+        return f'<tg-emoji emoji-id="{escape(str(custom_id))}">{emoji}</tg-emoji>'
+    return emoji
+
+
+def _platform_emoji_manager_kb(page=0):
+    catalog = _platform_emoji_catalog()
+    page_size = 8
+    pages = max(1, (len(catalog) + page_size - 1) // page_size)
+    page = max(0, min(int(page), pages - 1))
+    rows = []
+    for index, (emoji, count) in enumerate(catalog[page * page_size:(page + 1) * page_size], start=page * page_size):
+        mapped = ' ✓' if _platform_emoji_mapping().get(emoji) else ''
+        rows.append([InlineKeyboardButton(text=f'{emoji}  ·  {count} uses{mapped}', callback_data=f'pemoji:item:{index}', style='primary')])
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton(text='⬅️ Previous', callback_data=f'pemoji:page:{page-1}', style='primary'))
+    if page + 1 < pages:
+        nav.append(InlineKeyboardButton(text='Next ➡️', callback_data=f'pemoji:page:{page+1}', style='primary'))
+    if nav:
+        rows.append(nav)
+    rows.append([InlineKeyboardButton(text='⬅️ Owner Admin Panel', callback_data='owner_panel', style='danger')])
+    return InlineKeyboardMarkup(inline_keyboard=rows), page, pages, len(catalog)
+
+
+async def _show_platform_emoji_manager(target, page=0):
+    markup, page, pages, total = _platform_emoji_manager_kb(page)
+    text = (f'<b>🎨 MAIN BOT GLOBAL EMOJI MANAGER</b>\n\n'
+            f'<b>Total emojis:</b> {total}\n'
+            f'<b>Page:</b> {page + 1}/{pages}\n\n'
+            f'<i>Count = occurrences in the main cloning bot source code. ✓ means a Premium Emoji is assigned.</i>\n\n'
+            f'Select an emoji to change it.')
+    if isinstance(target, CallbackQuery):
+        await target.message.edit_text(text, reply_markup=markup, parse_mode='HTML')
+        await target.answer()
+    else:
+        await target.answer(text, reply_markup=markup, parse_mode='HTML')
+
+
+@dp.callback_query(F.data == 'platform_emojis')
+async def platform_emoji_manager_open(call: CallbackQuery):
+    if not is_owner(call.from_user.id):
+        return await call.answer('Owner only.', show_alert=True)
+    await _show_platform_emoji_manager(call, 0)
+
+
+@dp.callback_query(F.data.startswith('pemoji:page:'))
+async def platform_emoji_manager_page(call: CallbackQuery):
+    if not is_owner(call.from_user.id):
+        return await call.answer('Owner only.', show_alert=True)
+    try:
+        page = int(call.data.rsplit(':', 1)[1])
+    except ValueError:
+        page = 0
+    await _show_platform_emoji_manager(call, page)
+
+
+@dp.callback_query(F.data.startswith('pemoji:item:'))
+async def platform_emoji_manager_item(call: CallbackQuery):
+    if not is_owner(call.from_user.id):
+        return await call.answer('Owner only.', show_alert=True)
+    try:
+        index = int(call.data.rsplit(':', 1)[1])
+        catalog = _platform_emoji_catalog()
+        emoji, count = catalog[index]
+    except (ValueError, IndexError):
+        return await call.answer('Emoji not found. Refresh the manager.', show_alert=True)
+    custom_id = _platform_emoji_mapping().get(emoji)
+    status = f'\n<b>Premium Emoji ID:</b> <code>{escape(str(custom_id))}</code>' if custom_id else '\n<b>Premium Emoji:</b> Not set'
+    detail_rows = [[InlineKeyboardButton(text='✏️ Change Emoji', callback_data=f'pemoji:change:{index}', style='success')]]
+    if custom_id:
+        detail_rows.append([InlineKeyboardButton(text='♻️ Reset to Original', callback_data=f'pemoji:reset:{index}', style='danger')])
+    detail_rows.append([InlineKeyboardButton(text='⬅️ Emoji List', callback_data='platform_emojis', style='primary')])
+    kb = InlineKeyboardMarkup(inline_keyboard=detail_rows)
+    await call.message.edit_text(
+        f'<b>Selected Emoji: {_platform_emoji_preview(emoji)}</b>\n\n'
+        f'<b>Source usage count:</b> {count}{status}\n\n'
+        f'When changed, this emoji is replaced in outgoing messages/captions and its custom icon is applied to supported buttons sent by the MAIN cloning bot.',
+        reply_markup=kb, parse_mode='HTML')
+    await call.answer()
+
+
+@dp.callback_query(F.data.startswith('pemoji:change:'))
+async def platform_emoji_change(call: CallbackQuery, state: FSMContext):
+    if not is_owner(call.from_user.id):
+        return await call.answer('Owner only.', show_alert=True)
+    try:
+        index = int(call.data.rsplit(':', 1)[1])
+        emoji, _ = _platform_emoji_catalog()[index]
+    except (ValueError, IndexError):
+        return await call.answer('Emoji not found. Refresh the manager.', show_alert=True)
+    await state.set_state(PlatformEmojiFlow.waiting_custom_emoji)
+    await state.update_data(platform_emoji_original=emoji, platform_emoji_index=index)
+    await call.message.answer(
+        f'<b>Send the Telegram Premium Custom Emoji that should replace {emoji}</b>\n\n'
+        f'Choose it from your Telegram Premium emoji panel and send it as a message. Do not send its ID manually.',
+        parse_mode='HTML')
+    await call.answer('Waiting for your Premium Emoji.')
+
+
+def _utf16_entity_text(value, offset, length):
+    raw = value.encode('utf-16-le')
+    return raw[offset * 2:(offset + length) * 2].decode('utf-16-le', errors='ignore')
+
+
+@dp.message(PlatformEmojiFlow.waiting_custom_emoji)
+async def platform_emoji_receive(message: Message, state: FSMContext):
+    if not is_owner(message.from_user.id):
+        return
+    data = await state.get_data()
+    original = data.get('platform_emoji_original')
+    entities = message.entities or message.caption_entities or []
+    custom_entity = next((entity for entity in entities if entity.type == 'custom_emoji' and entity.custom_emoji_id), None)
+    if not custom_entity:
+        return await message.answer(
+            '<b>Premium Custom Emoji entity was not detected.</b>\nPlease send one emoji directly from Telegram Premium emoji panel.',
+            parse_mode='HTML')
+    raw_text = message.text or message.caption or ''
+    fallback = _utf16_entity_text(raw_text, custom_entity.offset, custom_entity.length) or original
+    mapping = _platform_emoji_mapping()
+    mapping[original] = str(custom_entity.custom_emoji_id)
+    set_setting('main_platform_emoji_map', json.dumps(mapping, ensure_ascii=False))
+    await state.clear()
+    await message.answer(
+        f'<b>✅ Main Bot Emoji Updated</b>\n\n'
+        f'<b>Original:</b> {original}\n'
+        f'<b>New Premium Emoji:</b> <tg-emoji emoji-id="{escape(str(custom_entity.custom_emoji_id))}">{fallback}</tg-emoji>\n\n'
+        f'This mapping is now saved for the MAIN cloning bot. New outgoing messages/captions and supported buttons will use it.',
+        parse_mode='HTML',
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text='🎨 Back to Global Emoji Manager', callback_data='platform_emojis', style='success')],
+            [InlineKeyboardButton(text='👑 Owner Admin Panel', callback_data='owner_panel', style='primary')],
+        ]))
+
+
+@dp.callback_query(F.data.startswith('pemoji:reset:'))
+async def platform_emoji_reset(call: CallbackQuery):
+    if not is_owner(call.from_user.id):
+        return await call.answer('Owner only.', show_alert=True)
+    try:
+        index = int(call.data.rsplit(':', 1)[1])
+        emoji, _ = _platform_emoji_catalog()[index]
+    except (ValueError, IndexError):
+        return await call.answer('Emoji not found.', show_alert=True)
+    mapping = _platform_emoji_mapping()
+    mapping.pop(emoji, None)
+    set_setting('main_platform_emoji_map', json.dumps(mapping, ensure_ascii=False))
+    await call.answer('Restored original emoji.', show_alert=True)
+    # Re-open the selected emoji details.
+    await call.message.edit_text(
+        f'<b>Selected Emoji: {emoji}</b>\n\n<b>Premium Emoji:</b> Not set\n\nOriginal emoji restored for new outgoing messages and buttons.',
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text='✏️ Change Emoji', callback_data=f'pemoji:change:{index}', style='success')],
+            [InlineKeyboardButton(text='⬅️ Emoji List', callback_data='platform_emojis', style='primary')],
+        ]), parse_mode='HTML')
+
+# ----------------------------------------------------------------------
+
+@dp.callback_query(F.data == 'owner_broadcast')
+async def owner_broadcast_start(call: CallbackQuery, state: FSMContext):
+    if not is_owner(call.from_user.id):
+        return await call.answer('Owner only.', show_alert=True)
+    with db() as c:
+        total = c.execute('SELECT COUNT(*) n FROM users').fetchone()['n']
+    if total <= 0:
+        return await call.answer('No registered users are available for broadcast.', show_alert=True)
+    await state.set_state(Flow.broadcast_message)
+    await call.message.edit_text(
+        '<b>📢 MAIN BOT BROADCAST</b>\n\n'
+        f'<b>Registered users:</b> {total}\n\n'
+        'Send the message or media you want to broadcast now.\n'
+        'Telegram formatting, links, photos, videos, documents and captions are copied as sent.\n\n'
+        '<i>Send /cancel to stop.</i>',
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text='❌ Cancel Broadcast', callback_data='owner_broadcast_cancel', style='danger')],
+            [InlineKeyboardButton(text='⬅️ Owner Panel', callback_data='owner_panel', style='primary')],
+        ]),
+        parse_mode='HTML',
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data == 'owner_broadcast_cancel')
+async def owner_broadcast_cancel(call: CallbackQuery, state: FSMContext):
+    if not is_owner(call.from_user.id):
+        return await call.answer('Owner only.', show_alert=True)
+    await state.clear()
+    await call.message.edit_text('<b>👑 OWNER ADMIN PANEL</b>', reply_markup=owner_kb(), parse_mode='HTML')
+    await call.answer('Broadcast cancelled.')
+
+
+@dp.message(Flow.broadcast_message)
+async def owner_broadcast_send(message: Message, state: FSMContext):
+    if not is_owner(message.from_user.id):
+        await state.clear()
+        return
+
+    if (message.text or '').strip().lower() == '/cancel':
+        await state.clear()
+        return await message.answer('<b>Broadcast cancelled.</b>', reply_markup=owner_kb(), parse_mode='HTML')
+
+    with db() as c:
+        recipients = [int(row['user_id']) for row in c.execute(
+            'SELECT user_id FROM users ORDER BY joined_at ASC'
+        ).fetchall()]
+
+    if not recipients:
+        await state.clear()
+        return await message.answer('<b>No registered users found.</b>', reply_markup=owner_kb(), parse_mode='HTML')
+
+    progress = await message.answer(
+        f'<b>📢 Main Bot Broadcast Started</b>\n'
+        f'Target users: <b>{len(recipients)}</b>\n'
+        'Please wait while delivery is in progress...',
+        parse_mode='HTML',
+    )
+    sent = 0
+    failed = 0
+
+    for index, user_id in enumerate(recipients, start=1):
+        delivered = False
+        for attempt in range(3):
+            try:
+                await message.bot.copy_message(
+                    chat_id=user_id,
+                    from_chat_id=message.chat.id,
+                    message_id=message.message_id,
+                    reply_markup=message.reply_markup,
+                )
+                delivered = True
+                break
+            except Exception as exc:
+                retry_after = getattr(exc, 'retry_after', None)
+                if retry_after and attempt < 2:
+                    await asyncio.sleep(float(retry_after) + 0.5)
+                    continue
+                log.warning('Main bot broadcast failed for user %s: %s', user_id, exc)
+                break
+
+        if delivered:
+            sent += 1
+        else:
+            failed += 1
+
+        # Stay below Telegram's usual per-chat broadcast throughput.
+        await asyncio.sleep(0.05)
+
+        if index % 50 == 0:
+            try:
+                await progress.edit_text(
+                    '<b>📢 Main Bot Broadcast In Progress</b>\n'
+                    f'Processed: <b>{index}/{len(recipients)}</b>\n'
+                    f'Sent: <b>{sent}</b> · Failed: <b>{failed}</b>',
+                    parse_mode='HTML',
+                )
+            except Exception:
+                pass
+
+    await state.clear()
+    try:
+        await progress.edit_text(
+            '<b>✅ MAIN BOT BROADCAST COMPLETED</b>\n\n'
+            f'Total users: <b>{len(recipients)}</b>\n'
+            f'Successfully sent: <b>{sent}</b>\n'
+            f'Failed / blocked: <b>{failed}</b>',
+            reply_markup=owner_kb(),
+            parse_mode='HTML',
+        )
+    except Exception:
+        await message.answer(
+            '<b>✅ MAIN BOT BROADCAST COMPLETED</b>\n'
+            f'Total: {len(recipients)} · Sent: {sent} · Failed: {failed}',
+            reply_markup=owner_kb(),
+            parse_mode='HTML',
+        )
+
+
+@dp.callback_query(F.data == 'stats')
+async def stats(call: CallbackQuery):
+    if not is_owner(call.from_user.id): return await call.answer('Owner only.', show_alert=True)
+    with db() as c:
+        users = c.execute('SELECT COUNT(*) n FROM users').fetchone()['n']
+        clones = c.execute('SELECT COUNT(*) n FROM clones').fetchone()['n']
+        running = sum(1 for r in c.execute('SELECT pid FROM clones').fetchall() if process_alive(r['pid']))
+    await call.message.edit_text(f'<b>📊 PLATFORM STATISTICS</b>\nUsers: <b>{users}</b>\nTotal bots: <b>{clones}</b>\nRunning: <b>{running}</b>', reply_markup=owner_kb())
+    await call.answer()
+
+
+@dp.callback_query(F.data == 'upload_template')
+async def upload_template(call: CallbackQuery, state: FSMContext):
+    if not is_owner(call.from_user.id): return await call.answer('Owner only.', show_alert=True)
+    await state.set_state(Flow.waiting_upload)
+    await call.message.edit_text('📤 <b>UPLOAD CLONING FILE</b>\n\nSend a .py file or a .zip containing exactly one .py file. Existing clone instances will not be overwritten automatically.', reply_markup=back_menu_kb())
+    await call.answer()
+
+
+@dp.message(Flow.waiting_upload, F.document)
+async def receive_template(message: Message, state: FSMContext):
+    if not is_owner(message.from_user.id): return
+    doc = message.document
+    name = (doc.file_name or '').lower()
+    if not (name.endswith('.py') or name.endswith('.zip')):
+        return await message.answer('Only .py or .zip files are accepted.', reply_markup=back_menu_kb())
+    target = UPLOADS / f'base_{int(datetime.utcnow().timestamp())}'
+    target.mkdir(parents=True, exist_ok=True)
+    file = await bot.get_file(doc.file_id)
+    downloaded = target / (Path(doc.file_name).name)
+    await bot.download_file(file.file_path, downloaded)
+    if name.endswith('.zip'):
+        try:
+            with zipfile.ZipFile(downloaded) as z:
+                py_names = [n for n in z.namelist() if n.lower().endswith('.py') and '..' not in Path(n).parts and not n.startswith('/')]
+                if len(py_names) != 1:
+                    raise ValueError('ZIP must contain exactly one Python file for this prototype.')
+                py_path = target / 'base.py'
+                py_path.write_bytes(z.read(py_names[0]))
+        except Exception as e:
+            shutil.rmtree(target, ignore_errors=True)
+            return await message.answer(f'ZIP could not be processed: {e}', reply_markup=back_menu_kb())
+    else:
+        py_path = target / 'base.py'
+        shutil.copy2(downloaded, py_path)
+    set_setting('template_path', str(py_path))
+    await state.clear()
+    await message.answer('✅ Base cloning file saved. New clones will use this version. Existing clones remain unchanged.', reply_markup=owner_kb())
+    await notify_owner(
+        '<b>📦 CLONING FILE UPDATED</b>\n\n'
+        f'<b>File:</b> {escape(Path(doc.file_name).name)}\n'
+        f'<b>Uploaded by:</b> <code>{message.from_user.id}</code>\n'
+        '<b>Applies to:</b> New clones only'
+    )
+
+
+@dp.callback_query(F.data == 'set_limit')
+async def set_limit(call: CallbackQuery, state: FSMContext):
+    if not is_owner(call.from_user.id): return await call.answer('Owner only.', show_alert=True)
+    await state.set_state(Flow.waiting_limit)
+    await call.message.edit_text(f"⚙️ <b>CLONE LIMIT SETTINGS</b>\n\nCurrent limit per user: <b>{get_setting('clone_limit','1')}</b>\nSend the new positive integer limit:", reply_markup=back_menu_kb())
+    await call.answer()
+
+
+@dp.message(Flow.waiting_limit)
+async def save_limit(message: Message, state: FSMContext):
+    if not is_owner(message.from_user.id): return
+    try:
+        value = int((message.text or '').strip())
+        if value < 1 or value > 100:
+            raise ValueError
+    except ValueError:
+        return await message.answer('Enter a whole number from 1 to 100.', reply_markup=back_menu_kb())
+    set_setting('clone_limit', value)
+    await state.clear()
+    await message.answer(f'✅ Clone limit updated to {value}.', reply_markup=owner_kb())
+
+
+@dp.callback_query(F.data == 'allbots')
+async def all_bots(call: CallbackQuery):
+    if not is_owner(call.from_user.id): return await call.answer('Owner only.', show_alert=True)
+    kb, count = bot_list_kb(OWNER_ID, owner_view=True)
+    await call.message.edit_text(f'<b>🤖 ALL CLONED BOTS</b>\nTotal: {count}', reply_markup=kb)
+    await call.answer()
+
+
+def platform_support_kb(ticket_id=None):
+    rows = []
+    if ticket_id is not None:
+        rows.append([InlineKeyboardButton(text='💬 Reply to Ticket', callback_data=f'user_ticket_reply:{ticket_id}', style='primary')])
+    rows.append([InlineKeyboardButton(text='📝 Open New Ticket', callback_data='support_new', style='success')])
+    rows.append([InlineKeyboardButton(text='📋 My Tickets', callback_data='support_mine', style='primary')])
+    rows.append([InlineKeyboardButton(text='⬅️ Back to Menu', callback_data='home', style='danger')])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def owner_ticket_kb(ticket_id):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text='💬 Reply', callback_data=f'owner_ticket_reply:{ticket_id}', style='success'),
+         InlineKeyboardButton(text='🔒 Close', callback_data=f'owner_ticket_close:{ticket_id}', style='danger')],
+        [InlineKeyboardButton(text='⬅️ Ticket List', callback_data='owner_tickets', style='primary')]
+    ])
+
+
+@dp.callback_query(F.data == 'premium')
+async def premium(call: CallbackQuery):
+    with db() as c:
+        plans = c.execute('SELECT id,name,bot_limit,price FROM premium_plans WHERE active=1 ORDER BY price,id').fetchall()
+    if not plans:
+        await call.message.edit_text('<b>💎 PREMIUM PLANS</b>\n\nNo premium plans are available right now.', reply_markup=back_menu_kb())
+    else:
+        rows = []
+        lines = ['<b>💎 PREMIUM PLANS</b>', '━━━━━━━━━━━━━━━━━━━━']
+        for p in plans:
+            lines.append(f"\n<b>{escape(p['name'])}</b>\nBots: <b>{p['bot_limit']}</b>\nPrice: <b>₹{p['price']:.2f}</b>")
+            rows.append([InlineKeyboardButton(text=f"{p['name']} · ₹{p['price']:.2f}", callback_data=f"plan_request:{p['id']}", style='success')])
+        rows.append([InlineKeyboardButton(text='⬅️ Back to Menu', callback_data='home', style='danger')])
+        await call.message.edit_text('\n'.join(lines) + '\n\nChoose a plan to send a purchase request to the owner.', reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    await call.answer()
+
+
+@dp.callback_query(F.data.startswith('plan_request:'))
+async def premium_plan_request(call: CallbackQuery):
+    try: pid = int(call.data.split(':',1)[1])
+    except ValueError: return await call.answer('Invalid plan.', show_alert=True)
+    with db() as c:
+        plan = c.execute('SELECT name,bot_limit,price FROM premium_plans WHERE id=? AND active=1',(pid,)).fetchone()
+    if not plan: return await call.answer('This plan is no longer available.', show_alert=True)
+    u = call.from_user
+    await notify_owner(f'<b>💎 PREMIUM PLAN REQUEST</b>\nUser: <code>{u.id}</code>\nUsername: @{escape(u.username or "- ")}\nPlan: <b>{escape(plan["name"])}</b>\nBot limit: <b>{plan["bot_limit"]}</b>\nPrice: <b>₹{plan["price"]:.2f}</b>')
+    await call.answer('Request sent to the owner. Support will contact you.', show_alert=True)
+
+
+@dp.callback_query(F.data == 'support')
+async def support(call: CallbackQuery):
+    await call.message.edit_text('<b>🎫 SUPPORT CENTER</b>\n\nOpen a ticket and continue the conversation here. Only you and the platform admin can reply to your ticket.', reply_markup=platform_support_kb())
+    await call.answer()
+
+
+@dp.callback_query(F.data == 'support_new')
+async def support_new(call: CallbackQuery, state: FSMContext):
+    await state.set_state(CentralAdminFlow.support_new_ticket)
+    await call.message.answer('<b>📝 NEW SUPPORT TICKET</b>\nSend your issue or question in one message. You can reply again after the ticket is created.', reply_markup=back_menu_kb())
+    await call.answer()
+
+
+@dp.message(CentralAdminFlow.support_new_ticket)
+async def support_create_ticket(message: Message, state: FSMContext):
+    body = (message.text or message.caption or '').strip()
+    if not body:
+        return await message.answer('Please send a text message for the ticket.')
+    now = datetime.utcnow().isoformat()
+    with db() as c:
+        cur = c.execute('INSERT INTO platform_tickets(user_id,subject,created_at,updated_at) VALUES(?,?,?,?)', (message.from_user.id, body[:100], now, now))
+        tid = cur.lastrowid
+        c.execute('INSERT INTO platform_ticket_messages(ticket_id,sender_id,sender_role,body,created_at) VALUES(?,?,?,?,?)', (tid,message.from_user.id,'user',body,now))
+    await state.clear()
+    await message.answer(f'<b>✅ TICKET #{tid} CREATED</b>\nYour message has been sent to support. You can continue replying from My Tickets.', reply_markup=platform_support_kb(tid))
+    await notify_owner(f'<b>🎫 NEW SUPPORT TICKET #{tid}</b>\nUser: <code>{message.from_user.id}</code>\nName: {escape(message.from_user.full_name)}\n\n{escape(body)}')
+
+
+@dp.callback_query(F.data == 'support_mine')
+async def support_mine(call: CallbackQuery):
+    with db() as c:
+        rows = c.execute('SELECT id,status,subject,updated_at FROM platform_tickets WHERE user_id=? ORDER BY id DESC LIMIT 20',(call.from_user.id,)).fetchall()
+    buttons = [[InlineKeyboardButton(text=f"#{r['id']} · {r['status']}", callback_data=f"support_view:{r['id']}", style='success' if r['status']=='Open' else 'primary')] for r in rows]
+    buttons.append([InlineKeyboardButton(text='⬅️ Support', callback_data='support', style='danger')])
+    await call.message.edit_text('<b>📋 MY SUPPORT TICKETS</b>\nSelect a ticket:', reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+    await call.answer()
+
+
+@dp.callback_query(F.data.startswith('support_view:'))
+async def support_view(call: CallbackQuery):
+    try: tid=int(call.data.split(':')[1])
+    except ValueError: return await call.answer('Invalid ticket.',show_alert=True)
+    with db() as c:
+        ticket=c.execute('SELECT * FROM platform_tickets WHERE id=? AND user_id=?',(tid,call.from_user.id)).fetchone()
+        msgs=c.execute('SELECT sender_role,body,created_at FROM platform_ticket_messages WHERE ticket_id=? ORDER BY id',(tid,)).fetchall()
+    if not ticket: return await call.answer('Ticket not found.',show_alert=True)
+    body='\n\n'.join((('<b>You:</b> ' if m['sender_role']=='user' else '<b>Admin:</b> ')+escape(m['body'])) for m in msgs)
+    await call.message.edit_text(f"<b>🎫 TICKET #{tid} · {ticket['status']}</b>\n\n{body}",reply_markup=platform_support_kb(tid) if ticket['status']=='Open' else back_menu_kb())
+    await call.answer()
+
+
+@dp.callback_query(F.data.startswith('user_ticket_reply:'))
+async def user_ticket_reply_start(call: CallbackQuery, state: FSMContext):
+    try: tid=int(call.data.split(':')[1])
+    except ValueError: return await call.answer('Invalid ticket.',show_alert=True)
+    with db() as c: row=c.execute("SELECT id FROM platform_tickets WHERE id=? AND user_id=? AND status='Open'",(tid,call.from_user.id)).fetchone()
+    if not row: return await call.answer('Ticket is closed or unavailable.',show_alert=True)
+    await state.set_state(CentralAdminFlow.support_user_reply); await state.update_data(ticket_id=tid)
+    await call.message.answer(f'<b>💬 REPLY TO TICKET #{tid}</b>\nSend your reply:')
+    await call.answer()
+
+
+@dp.message(CentralAdminFlow.support_user_reply)
+async def user_ticket_reply_save(message: Message, state: FSMContext):
+    d=await state.get_data(); tid=int(d['ticket_id']); body=(message.text or '').strip()
+    if not body: return await message.answer('Please send a text reply.')
+    now=datetime.utcnow().isoformat()
+    with db() as c:
+        row=c.execute("SELECT id FROM platform_tickets WHERE id=? AND user_id=? AND status='Open'",(tid,message.from_user.id)).fetchone()
+        if not row: await state.clear(); return await message.answer('This ticket is closed.')
+        c.execute('INSERT INTO platform_ticket_messages(ticket_id,sender_id,sender_role,body,created_at) VALUES(?,?,?,?,?)',(tid,message.from_user.id,'user',body,now))
+        c.execute('UPDATE platform_tickets SET updated_at=? WHERE id=?',(now,tid))
+    await state.clear(); await message.answer(f'<b>Reply added to Ticket #{tid}.</b>',reply_markup=platform_support_kb(tid))
+    await notify_owner(f'<b>💬 USER REPLIED · TICKET #{tid}</b>\nUser: <code>{message.from_user.id}</code>\n\n{escape(body)}')
+
+
+@dp.callback_query(F.data == 'owner_commands')
+async def owner_commands_list(call: CallbackQuery):
+    if not is_owner(call.from_user.id):
+        return await call.answer('Owner only.', show_alert=True)
+    with db() as c:
+        rows = c.execute('SELECT id,bot_name,bot_username,status FROM clones ORDER BY id DESC LIMIT 50').fetchall()
+    buttons = [
+        [InlineKeyboardButton(
+            text=f"{r['bot_name'] or 'Bot'} · @{r['bot_username'] or 'unknown'} · #{r['id']}",
+            callback_data=f"owner_commands_select:{r['id']}", style='primary')]
+        for r in rows
+    ]
+    buttons.append([InlineKeyboardButton(text='⬅️ Owner Panel', callback_data='owner_panel', style='danger')])
+    await call.message.edit_text('<b>⌨️ MANAGE BOT COMMANDS</b>\nSelect the cloned bot whose Telegram command menu you want to edit:', reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+    await call.answer()
+
+
+@dp.callback_query(F.data.startswith('owner_commands_select:'))
+async def owner_commands_select(call: CallbackQuery):
+    if not is_owner(call.from_user.id):
+        return await call.answer('Owner only.', show_alert=True)
+    try:
+        clone_id = int(call.data.split(':', 1)[1])
+    except ValueError:
+        return await call.answer('Invalid bot.', show_alert=True)
+    row = get_clone(clone_id)
+    if not row:
+        return await call.answer('Bot not found.', show_alert=True)
+    tenant_db = Path(row['workdir']) / 'Cuibcc.db'
+    commands_text = 'No saved custom commands. Telegram defaults: /start and /admin.'
+    try:
+        with sqlite3.connect(tenant_db) as con:
+            found = con.execute("SELECT value FROM settings WHERE key='bot_commands_json'").fetchone()
+        if found and found[0]:
+            items = json.loads(found[0])
+            commands_text = '\n'.join(f"/{x.get('command','')} - {x.get('description','')}" for x in items)
+    except Exception as exc:
+        log.exception('Could not read commands for clone %s', clone_id)
+        commands_text = f'Could not read saved commands: {escape(str(exc)[:200])}'
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text='✏️ Edit Commands & Descriptions', callback_data=f'owner_commands_edit:{clone_id}', style='success')],
+        [InlineKeyboardButton(text='♻️ Reset to Defaults', callback_data=f'owner_commands_reset:{clone_id}', style='primary')],
+        [InlineKeyboardButton(text='⬅️ Bot List', callback_data='owner_commands', style='danger')],
+    ])
+    await call.message.edit_text(
+        f"<b>⌨️ BOT COMMANDS · #{clone_id}</b>\n"
+        f"Bot: <b>{escape(row['bot_name'] or 'Bot')}</b> (@{escape(row['bot_username'] or 'unknown')})\n\n"
+        f"<b>Current configuration:</b>\n<code>{escape(commands_text)}</code>\n\n"
+        'These commands are published to Telegram and refreshed when the bot starts or restarts.',
+        reply_markup=kb, parse_mode='HTML')
+    await call.answer()
+
+
+@dp.callback_query(F.data.startswith('owner_commands_edit:'))
+async def owner_commands_edit(call: CallbackQuery, state: FSMContext):
+    if not is_owner(call.from_user.id):
+        return await call.answer('Owner only.', show_alert=True)
+    try:
+        clone_id = int(call.data.split(':', 1)[1])
+    except ValueError:
+        return await call.answer('Invalid bot.', show_alert=True)
+    if not get_clone(clone_id):
+        return await call.answer('Bot not found.', show_alert=True)
+    await state.set_state(CentralAdminFlow.owner_commands_input)
+    await state.update_data(owner_commands_clone_id=clone_id)
+    await call.message.answer(
+        f'<b>EDIT COMMANDS · BOT #{clone_id}</b>\n\n'
+        'Send one command per line in this format:\n'
+        '<code>start - Start the bot</code>\n'
+        '<code>admin - Open admin panel</code>\n'
+        '<code>help - Get help</code>\n\n'
+        'You can edit both command name and description. Maximum 100 commands.\n'
+        'Send /cancel to cancel.', parse_mode='HTML')
+    await call.answer()
+
+
+@dp.message(CentralAdminFlow.owner_commands_input)
+async def owner_commands_save(message: Message, state: FSMContext):
+    if not is_owner(message.from_user.id):
+        await state.clear()
+        return
+    if (message.text or '').strip().lower() == '/cancel':
+        data = await state.get_data()
+        clone_id = int(data.get('owner_commands_clone_id') or 0)
+        await state.clear()
+        return await message.answer('Command editing cancelled.', reply_markup=owner_kb())
+    data = await state.get_data()
+    clone_id = int(data.get('owner_commands_clone_id') or 0)
+    row = get_clone(clone_id)
+    if not row:
+        await state.clear()
+        return await message.answer('Bot not found. Please select it again.', reply_markup=owner_kb())
+    parsed, errors, seen = [], [], set()
+    for line_no, raw in enumerate((message.text or '').splitlines(), 1):
+        line = raw.strip()
+        if not line:
+            continue
+        if ' - ' in line:
+            command, description = line.split(' - ', 1)
+        elif '=' in line:
+            command, description = line.split('=', 1)
+        else:
+            errors.append(f'Line {line_no}: use command - description')
+            continue
+        command = command.strip().lstrip('/').lower()
+        description = description.strip()
+        if not re.fullmatch(r'[a-z0-9_]{1,32}', command):
+            errors.append(f'Line {line_no}: invalid command name')
+        elif not description:
+            errors.append(f'Line {line_no}: description is empty')
+        elif len(description) > 256:
+            errors.append(f'Line {line_no}: description exceeds 256 characters')
+        elif command in seen:
+            errors.append(f'Line {line_no}: duplicate /{command}')
+        else:
+            seen.add(command)
+            parsed.append({'command': command, 'description': description})
+    if errors or not parsed or len(parsed) > 100:
+        reason = '\n'.join(errors[:8]) or ('Add at least one command.' if not parsed else 'Maximum 100 commands allowed.')
+        return await message.answer(f'<b>Could not save commands:</b>\n{escape(reason)}\n\nPlease send the list again.', parse_mode='HTML')
+    env_path = Path(row['workdir']) / '.env'
+    token = ''
+    try:
+        for line in env_path.read_text(encoding='utf-8').splitlines():
+            if line.startswith('BOT_TOKEN='):
+                token = line.split('=', 1)[1].strip()
+                break
+        if not token:
+            raise RuntimeError('Clone bot token is missing.')
+        clone_bot = Bot(token=token)
+        try:
+            await clone_bot.set_my_commands([BotCommand(command=x['command'], description=x['description']) for x in parsed])
+        finally:
+            await clone_bot.session.close()
+        tenant_db = Path(row['workdir']) / 'Cuibcc.db'
+        with sqlite3.connect(tenant_db) as con:
+            con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('bot_commands_json',?)", (json.dumps(parsed, ensure_ascii=False),))
+        await state.clear()
+        listing = '\n'.join(f"/{x['command']} - {x['description']}" for x in parsed)
+        await message.answer(f'<b>✅ Telegram commands updated for bot #{clone_id}.</b>\n\n<code>{escape(listing)}</code>', reply_markup=owner_kb(), parse_mode='HTML')
+    except Exception as exc:
+        log.exception('Could not save owner-configured commands for clone %s', clone_id)
+        await message.answer(f'❌ Could not update Telegram commands: <code>{escape(str(exc)[:400])}</code>', parse_mode='HTML')
+
+
+@dp.callback_query(F.data.startswith('owner_commands_reset:'))
+async def owner_commands_reset(call: CallbackQuery):
+    if not is_owner(call.from_user.id):
+        return await call.answer('Owner only.', show_alert=True)
+    try:
+        clone_id = int(call.data.split(':', 1)[1])
+    except ValueError:
+        return await call.answer('Invalid bot.', show_alert=True)
+    row = get_clone(clone_id)
+    if not row:
+        return await call.answer('Bot not found.', show_alert=True)
+    token = ''
+    try:
+        for line in (Path(row['workdir']) / '.env').read_text(encoding='utf-8').splitlines():
+            if line.startswith('BOT_TOKEN='):
+                token = line.split('=', 1)[1].strip()
+                break
+        if not token:
+            raise RuntimeError('Clone bot token is missing.')
+        clone_bot = Bot(token=token)
+        defaults = [BotCommand(command='start', description='Start the bot'), BotCommand(command='admin', description='Open admin panel')]
+        try:
+            await clone_bot.set_my_commands(defaults)
+        finally:
+            await clone_bot.session.close()
+        with sqlite3.connect(Path(row['workdir']) / 'Cuibcc.db') as con:
+            con.execute("DELETE FROM settings WHERE key='bot_commands_json'")
+        await call.answer('Default commands restored.', show_alert=True)
+        await call.message.edit_text(
+            f'<b>⌨️ BOT COMMANDS · #{clone_id}</b>\n\n'
+            '<b>Default commands restored:</b>\n'
+            '<code>/start - Start the bot\n/admin - Open admin panel</code>',
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text='✏️ Edit Commands & Descriptions', callback_data=f'owner_commands_edit:{clone_id}', style='success')],
+                [InlineKeyboardButton(text='⬅️ Bot List', callback_data='owner_commands', style='danger')],
+            ]), parse_mode='HTML')
+    except Exception as exc:
+        log.exception('Could not reset commands for clone %s', clone_id)
+        await call.answer(f'Could not reset: {str(exc)[:150]}', show_alert=True)
+
+
+@dp.callback_query(F.data == 'owner_tickets')
+async def owner_tickets(call: CallbackQuery):
+    if not is_owner(call.from_user.id): return await call.answer('Owner only.',show_alert=True)
+    with db() as c: rows=c.execute("SELECT id,user_id,status,subject FROM platform_tickets ORDER BY CASE status WHEN 'Open' THEN 0 ELSE 1 END,id DESC LIMIT 30").fetchall()
+    buttons=[[InlineKeyboardButton(text=f"#{r['id']} · UID {r['user_id']} · {r['status']}",callback_data=f"owner_ticket_view:{r['id']}",style='success' if r['status']=='Open' else 'primary')] for r in rows]
+    buttons.append([InlineKeyboardButton(text='⬅️ Owner Panel',callback_data='owner_panel',style='danger')])
+    await call.message.edit_text('<b>🎫 SUPPORT TICKETS</b>\nSelect a ticket:',reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons)); await call.answer()
+
+
+@dp.callback_query(F.data.startswith('owner_ticket_view:'))
+async def owner_ticket_view(call: CallbackQuery):
+    if not is_owner(call.from_user.id): return await call.answer('Owner only.',show_alert=True)
+    try: tid=int(call.data.split(':')[1])
+    except ValueError: return await call.answer('Invalid ticket.',show_alert=True)
+    with db() as c:
+        ticket=c.execute('SELECT * FROM platform_tickets WHERE id=?',(tid,)).fetchone()
+        msgs=c.execute('SELECT sender_role,body FROM platform_ticket_messages WHERE ticket_id=? ORDER BY id',(tid,)).fetchall()
+    if not ticket: return await call.answer('Ticket not found.',show_alert=True)
+    body='\n\n'.join((('<b>User:</b> ' if m['sender_role']=='user' else '<b>Admin:</b> ')+escape(m['body'])) for m in msgs)
+    await call.message.edit_text(f"<b>🎫 TICKET #{tid}</b>\nUser: <code>{ticket['user_id']}</code>\nStatus: <b>{ticket['status']}</b>\n\n{body}",reply_markup=owner_ticket_kb(tid)); await call.answer()
+
+
+@dp.callback_query(F.data.startswith('owner_ticket_reply:'))
+async def owner_ticket_reply_start(call: CallbackQuery, state: FSMContext):
+    if not is_owner(call.from_user.id): return await call.answer('Owner only.',show_alert=True)
+    try: tid=int(call.data.split(':')[1])
+    except ValueError: return await call.answer('Invalid ticket.',show_alert=True)
+    with db() as c: row=c.execute("SELECT user_id FROM platform_tickets WHERE id=? AND status='Open'",(tid,)).fetchone()
+    if not row: return await call.answer('Ticket is closed or unavailable.',show_alert=True)
+    await state.set_state(CentralAdminFlow.ticket_reply); await state.update_data(platform_ticket_id=tid,platform_user_id=int(row['user_id']))
+    await call.message.answer(f'<b>💬 REPLY TO TICKET #{tid}</b>\nSend your reply:'); await call.answer()
+
+
+@dp.callback_query(F.data.startswith('owner_ticket_close:'))
+async def owner_ticket_close(call: CallbackQuery):
+    if not is_owner(call.from_user.id): return await call.answer('Owner only.',show_alert=True)
+    try: tid=int(call.data.split(':')[1])
+    except ValueError: return await call.answer('Invalid ticket.',show_alert=True)
+    with db() as c: c.execute("UPDATE platform_tickets SET status='Closed',updated_at=? WHERE id=?",(datetime.utcnow().isoformat(),tid))
+    await call.answer('Ticket closed.',show_alert=True); await owner_tickets(call)
+
+
+@dp.callback_query(F.data == 'owner_plans')
+async def owner_plans(call: CallbackQuery):
+    if not is_owner(call.from_user.id): return await call.answer('Owner only.',show_alert=True)
+    with db() as c: rows=c.execute('SELECT id,name,bot_limit,price,active FROM premium_plans ORDER BY id DESC').fetchall()
+    lines=['<b>💎 PREMIUM PLAN MANAGER</b>']
+    buttons=[]
+    for r in rows:
+        lines.append(f"\n#{r['id']} · <b>{escape(r['name'])}</b> — {r['bot_limit']} bots · ₹{r['price']:.2f} · {'Active' if r['active'] else 'Off'}")
+        buttons.append([InlineKeyboardButton(text=f"{'🟢' if r['active'] else '🔴'} {r['name']} · #{r['id']}",callback_data=f"owner_plan_toggle:{r['id']}",style='primary')])
+    buttons.extend([[InlineKeyboardButton(text='➕ Create Premium Plan',callback_data='owner_plan_add',style='success')],[InlineKeyboardButton(text='⬅️ Owner Panel',callback_data='owner_panel',style='danger')]])
+    await call.message.edit_text('\n'.join(lines),reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons)); await call.answer()
+
+
+@dp.callback_query(F.data == 'owner_plan_add')
+async def owner_plan_add(call: CallbackQuery,state:FSMContext):
+    if not is_owner(call.from_user.id): return await call.answer('Owner only.',show_alert=True)
+    await state.set_state(CentralAdminFlow.premium_plan_name)
+    await call.message.answer('<b>Send a name for this premium plan.</b> Example: 10 Bots Plan'); await call.answer()
+
+
+@dp.message(CentralAdminFlow.premium_plan_name)
+async def owner_plan_name_save(message:Message,state:FSMContext):
+    if not is_owner(message.from_user.id): return await state.clear()
+    name=(message.text or '').strip()
+    if not name or len(name)>50: return await message.answer('Enter a plan name up to 50 characters.')
+    await state.update_data(plan_name=name); await state.set_state(CentralAdminFlow.premium_plan_bots)
+    await message.answer('<b>How many bots should this plan allow?</b> Send a whole number, for example 10.')
+
+
+@dp.message(CentralAdminFlow.premium_plan_bots)
+async def owner_plan_bots_save(message:Message,state:FSMContext):
+    if not is_owner(message.from_user.id): return await state.clear()
+    try: count=int((message.text or '').strip()); assert 1<=count<=10000
+    except Exception: return await message.answer('Send a whole number from 1 to 10000.')
+    await state.update_data(plan_bots=count); await state.set_state(CentralAdminFlow.premium_plan_price)
+    await message.answer('<b>Send this plan price in INR.</b> Example: 100')
+
+
+@dp.message(CentralAdminFlow.premium_plan_price)
+async def owner_plan_price_save(message:Message,state:FSMContext):
+    if not is_owner(message.from_user.id): return await state.clear()
+    try: price=float((message.text or '').strip()); assert 0<price<=10000000
+    except Exception: return await message.answer('Enter a valid price greater than ₹0.')
+    d=await state.get_data()
+    with db() as c: c.execute('INSERT INTO premium_plans(name,bot_limit,price,created_at) VALUES(?,?,?,?)',(d['plan_name'],d['plan_bots'],price,datetime.utcnow().isoformat()))
+    await state.clear(); await message.answer(f"<b>✅ Plan created</b>\n{escape(d['plan_name'])}\nBots: {d['plan_bots']}\nPrice: ₹{price:.2f}",reply_markup=owner_kb())
+
+
+@dp.callback_query(F.data.startswith('owner_plan_toggle:'))
+async def owner_plan_toggle(call:CallbackQuery):
+    if not is_owner(call.from_user.id): return await call.answer('Owner only.',show_alert=True)
+    try: pid=int(call.data.split(':')[1])
+    except ValueError: return await call.answer('Invalid plan.',show_alert=True)
+    with db() as c: c.execute('UPDATE premium_plans SET active=CASE WHEN active=1 THEN 0 ELSE 1 END WHERE id=?',(pid,))
+    await owner_plans(call)
+
+
+# -----------------------------------------------------------------------------
+# ORIGINAL TEMPLATE ADMIN PANEL BRIDGE
+# The uploaded template's own admin handlers are registered on a child Router.
+# Each interaction is scoped to the selected clone's database and owner.
+# -----------------------------------------------------------------------------
+_active_template_clone = ContextVar('active_template_clone', default=None)
+_active_template_admin = ContextVar('active_template_admin', default=None)
+_active_template_bot = ContextVar('active_template_bot', default=None)
+_template_admin_module = None
+_template_router_loaded = False
+_template_module_loading = False
+
+
+def current_tenant_db():
+    clone_id = _active_template_clone.get()
+    if clone_id is None:
+        # The original template evaluates a few UI constants at import time
+        # (for example get_emoji() inside UI_TEXTS). Those reads happen before
+        # a user has selected a clone, so route ONLY import-time reads to an
+        # isolated empty bootstrap DB. Runtime admin actions still require a
+        # selected tenant and can never fall back to this database.
+        if _template_module_loading:
+            return str(DATA / 'template_import_bootstrap.db')
+        raise RuntimeError('No clone selected for template admin action.')
+    row = get_clone(int(clone_id))
+    if not row:
+        raise RuntimeError('Selected clone no longer exists.')
+    return str(Path(row['workdir']) / 'Cuibcc.db')
+
+
+def tenant_admin_id():
+    value = _active_template_admin.get()
+    return int(value) if value is not None else -1
+
+
+async def clear_template_state(state):
+    """Clear a template admin form while retaining the selected clone context."""
+    data = await state.get_data()
+    clone_id = data.get('_central_admin_clone_id')
+    await state.clear()
+    if clone_id is not None:
+        await state.update_data(_central_admin_clone_id=clone_id)
+
+
+class TemplateBotProxy:
+    """Use the central bot for admin UI and the selected clone bot for customer DMs."""
+    async def send_message(self, chat_id, *args, **kwargs):
+        admin_id = _active_template_admin.get()
+        if admin_id is not None and int(chat_id) == int(admin_id):
+            return await bot.send_message(chat_id, *args, **kwargs)
+        clone_bot = _active_template_bot.get()
+        if clone_bot is None:
+            raise RuntimeError('No selected clone bot is available for this action.')
+        return await clone_bot.send_message(chat_id, *args, **kwargs)
+
+    async def set_my_commands(self, commands, *args, **kwargs):
+        clone_bot = _active_template_bot.get()
+        if clone_bot is None:
+            raise RuntimeError('No selected clone bot is available for command configuration.')
+        return await clone_bot.set_my_commands(commands, *args, **kwargs)
+
+
+class TemplateTenantMiddleware:
+    async def __call__(self, handler, event, data):
+        user = getattr(event, 'from_user', None)
+        if user is None:
+            return await handler(event, data)
+
+        # Prefer FSM data; fall back to persistent selection after restarts.
+        state = data.get('state')
+        raw_clone_id = None
+        if state is not None:
+            try:
+                state_data = await state.get_data()
+                raw_clone_id = state_data.get('_central_admin_clone_id')
+            except Exception:
+                log.exception('Could not read admin FSM context')
+        try:
+            clone_id = int(raw_clone_id) if raw_clone_id else get_admin_session(user.id)
+        except (TypeError, ValueError):
+            clone_id = get_admin_session(user.id)
+        if not clone_id:
+            if isinstance(event, CallbackQuery):
+                await event.answer('Please reopen My Bots → Admin Panel to select a bot.', show_alert=True)
+            elif isinstance(event, Message):
+                await event.answer('Please open My Bots → Admin Panel first.')
+            return
+        row = get_clone(clone_id)
+        uid = event.from_user.id
+        if not row or (row['owner_id'] != uid and not is_owner(uid)):
+            if isinstance(event, CallbackQuery):
+                await event.answer('Not authorized for this bot.', show_alert=True)
+            elif isinstance(event, Message):
+                await event.answer('Not authorized for this bot.')
+            return
+
+        env_path = Path(row['workdir']) / '.env'
+        token = ''
+        try:
+            for line in env_path.read_text(encoding='utf-8').splitlines():
+                if line.startswith('BOT_TOKEN='):
+                    token = line.split('=', 1)[1].strip()
+                    break
+        except OSError:
+            token = ''
+        if not token:
+            if isinstance(event, CallbackQuery):
+                await event.answer('Clone token configuration is missing.', show_alert=True)
+            elif isinstance(event, Message):
+                await event.answer('Clone token configuration is missing.')
+            return
+
+        clone_bot = Bot(token=token, default=DefaultBotProperties(parse_mode='HTML'))
+        t_clone = _active_template_clone.set(clone_id)
+        t_admin = _active_template_admin.set(uid)
+        t_bot = _active_template_bot.set(clone_bot)
+        try:
+            return await handler(event, data)
+        finally:
+            _active_template_clone.reset(t_clone)
+            _active_template_admin.reset(t_admin)
+            _active_template_bot.reset(t_bot)
+            await clone_bot.session.close()
+
+
+def build_template_admin_router():
+    """Load the exact admin UI/handlers from the active base template."""
+    global _template_admin_module, _template_router_loaded
+    if _template_router_loaded:
+        return
+    template_path = load_template()
+    source = template_path.read_text(encoding='utf-8')
+    # This bridge currently targets the uploaded aiogram template structure.
+    if 'from aiogram import Bot, Dispatcher, F, BaseMiddleware' not in source:
+        raise RuntimeError('The uploaded template is not the supported aiogram template format.')
+    source = source.replace(
+        'from aiogram import Bot, Dispatcher, F, BaseMiddleware',
+        'from aiogram import Bot, Dispatcher, Router, F, BaseMiddleware', 1)
+    source = source.replace(
+        '    InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, Message, Dice, BufferedInputFile',
+        '    InlineKeyboardMarkup, InlineKeyboardButton as _RawInlineKeyboardButton, CallbackQuery, Message, Dice, BufferedInputFile', 1)
+    source = source.replace('dp = Dispatcher()', 'dp = Router()', 1)
+    source = source.replace(
+        'bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode="HTML"))',
+        'bot = _template_bot_proxy', 1)
+    source = source.replace(
+        'bot = ThemedBot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode="HTML"))',
+        'bot = _template_bot_proxy', 1)
+    source = re.sub(r"sqlite3\.connect\(['\"]Cuibcc\.db['\"]\)", 'sqlite3.connect(current_tenant_db())', source)
+
+    # Do not execute the template's own polling entry point in the manager process.
+    boot_marker = '# 25. BOOTSTRAPPING & MAIN'
+    if boot_marker in source:
+        source = source.split(boot_marker, 1)[0]
+
+    # Use the selected clone owner as the template's ADMIN_ID for this update.
+    lines = []
+    for line in source.splitlines():
+        if re.match(r'^ADMIN_ID\s*=', line):
+            lines.append('ADMIN_ID = 0  # replaced by tenant_admin_id() below')
+        else:
+            lines.append(re.sub(r'\bADMIN_ID\b', 'tenant_admin_id()', line))
+    source = '\n'.join(lines) + '\n'
+    source = source.replace('await state.clear()', 'await clear_template_state(state)')
+
+    # Provide a version-tolerant InlineKeyboardButton constructor for Bot API styles.
+    wrapper = "\n\ndef InlineKeyboardButton(**kwargs):\n    style = kwargs.pop('style', None)\n    fields = getattr(_RawInlineKeyboardButton, 'model_fields', {}) or getattr(_RawInlineKeyboardButton, '__fields__', {})\n    if style and 'style' in fields:\n        kwargs['style'] = style\n    allowed = set(fields) if fields else None\n    if allowed is not None:\n        kwargs = {k: v for k, v in kwargs.items() if k in allowed}\n    return _RawInlineKeyboardButton(**kwargs)\n\n"
+    # Add wrapper after the aiogram.types import block.
+    import_start = source.find('from aiogram.types import (')
+    import_close = source.find('\n)', import_start) if import_start >= 0 else -1
+    if import_close >= 0:
+        idx = import_close + 2
+        source = source[:idx] + wrapper + source[idx:]
+    source = source.replace('bot = _template_bot_proxy', 'bot = _template_bot_proxy', 1)
+
+    template_router = Router()
+    namespace = {
+        '__name__': 'centralized_panel_template',
+        '_template_bot_proxy': TemplateBotProxy(),
+        'current_tenant_db': current_tenant_db,
+        'tenant_admin_id': tenant_admin_id,
+        'clear_template_state': clear_template_state,
+    }
+    # Execute only the owner-provided template in this isolated namespace.
+    # The source reads settings while importing module-level UI constants.
+    # Prepare an isolated bootstrap database with the same settings table so
+    # these harmless reads do not emit missing-table errors.
+    bootstrap_db = DATA / 'template_import_bootstrap.db'
+    with sqlite3.connect(bootstrap_db) as bootstrap:
+        bootstrap.execute(
+            "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        bootstrap.execute(
+            "INSERT OR IGNORE INTO settings(key,value) VALUES('emoji_info','')")
+        bootstrap.execute(
+            "INSERT OR IGNORE INTO settings(key,value) VALUES('emoji_check','')")
+    global _template_module_loading
+    _template_module_loading = True
+    try:
+        exec(compile(source, str(template_path), 'exec'), namespace)
+    finally:
+        _template_module_loading = False
+    template_router = namespace['dp']
+    # Run after FSM middleware has populated `state` in handler data. The
+    # template admin callbacks use ordinary callback_data (without clone IDs),
+    # so the selected clone must be recovered from this user's FSM data.
+    # Registering this as outer middleware runs before FSMContext is available
+    # on some aiogram 3 versions and silently prevents every admin handler.
+    # In aiogram 3.x, observer.middleware is the inner middleware manager;
+    # TelegramEventObserver has no inner_middleware() method.
+    template_router.message.middleware.register(TemplateTenantMiddleware())
+    template_router.callback_query.middleware.register(TemplateTenantMiddleware())
+    dp.include_router(template_router)
+    _template_admin_module = namespace
+    _template_router_loaded = True
+
+
+# -----------------------------------------------------------------------------
+# CENTRAL ADMIN PANEL — runs inside the Cloning Bot and operates on the
+# selected clone's own Cuibcc.db. All queries are parameterized and tenant
+# access is checked on every callback/message.
+# -----------------------------------------------------------------------------
+def clone_db_path(clone_id: int):
+    row = get_clone(clone_id)
+    if not row:
+        return None
+    return Path(row['workdir']) / 'Cuibcc.db'
+
+
+def tenant_conn(clone_id: int):
+    path = clone_db_path(clone_id)
+    if not path or not path.exists():
+        raise RuntimeError('This bot database is not ready yet. Start the bot and try again.')
+    con = sqlite3.connect(path)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def can_manage_clone(uid: int, clone_id: int):
+    row = get_clone(clone_id)
+    return bool(row and (row['owner_id'] == uid or is_owner(uid)))
+
+
+def central_admin_kb(clone_id: int):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text='📦 Products', callback_data=f'ca:products:{clone_id}', style='success'), InlineKeyboardButton(text='👥 Users', callback_data=f'ca:users:{clone_id}', style='primary')],
+        [InlineKeyboardButton(text='🧾 Orders', callback_data=f'ca:orders:{clone_id}', style='primary'), InlineKeyboardButton(text='🎫 Tickets', callback_data=f'ca:tickets:{clone_id}', style='primary')],
+        [InlineKeyboardButton(text='📊 Store Statistics', callback_data=f'ca:stats:{clone_id}', style='success')],
+        [InlineKeyboardButton(text='⬅️ Back to Bot', callback_data=f'select:{clone_id}', style='danger')],
+    ])
+
+
+async def open_central_admin(call: CallbackQuery, clone_id: int, state: FSMContext = None):
+    if not can_manage_clone(call.from_user.id, clone_id):
+        return await call.answer('Not authorized.', show_alert=True)
+    if not _template_router_loaded or not _template_admin_module:
+        return await call.answer('Original admin panel could not be loaded. Check the base template.', show_alert=True)
+    save_admin_session(call.from_user.id, clone_id)
+    if state is not None:
+        await state.clear()
+        await state.set_state(None)
+        await state.update_data(_central_admin_clone_id=clone_id)
+
+    # The original template's admin_kb() may read settings from its SQLite DB.
+    # Build that first keyboard while the selected tenant context is active;
+    # otherwise current_tenant_db() raises "No clone selected" on first open.
+    clone_token = _active_template_clone.set(clone_id)
+    admin_token = _active_template_admin.set(call.from_user.id)
+    try:
+        admin_markup = _template_admin_module['admin_kb']()
+    finally:
+        _active_template_admin.reset(admin_token)
+        _active_template_clone.reset(clone_token)
+
+    await call.message.edit_text(
+        '⚙️ <b>Advanced Admin Terminal</b>\n<i>Authorized Access Granted.</i>',
+        reply_markup=admin_markup,
+        parse_mode='HTML')
+    await call.answer()
+
+
+@dp.callback_query(lambda q: bool(q.data) and q.data.startswith('ca:') and not q.data.startswith(('ca:addbal:', 'ca:minusbal:')))
+async def central_admin_routes(call: CallbackQuery, state: FSMContext):
+    try:
+        parts = call.data.split(':')
+        action = parts[1]
+        clone_id = int(parts[2])
+    except Exception:
+        return await call.answer('Invalid request.', show_alert=True)
+    if not can_manage_clone(call.from_user.id, clone_id):
+        return await call.answer('Not authorized.', show_alert=True)
+    try:
+        with tenant_conn(clone_id) as con:
+            if action == 'home':
+                return await open_central_admin(call, clone_id)
+            if action == 'stats':
+                u = con.execute('SELECT COUNT(*) n FROM users').fetchone()['n']
+                p = con.execute('SELECT COUNT(*) n FROM products').fetchone()['n']
+                o = con.execute('SELECT COUNT(*) n FROM orders').fetchone()['n']
+                bal = con.execute('SELECT COALESCE(SUM(balance),0) n FROM users').fetchone()['n']
+                await call.message.edit_text(f'<b>📊 STORE STATISTICS</b>\nUsers: <b>{u}</b>\nProducts: <b>{p}</b>\nOrders: <b>{o}</b>\nWallet liability: <b>₹{bal:.2f}</b>', reply_markup=central_admin_kb(clone_id))
+            elif action == 'products':
+                rows = con.execute('SELECT id,name,price_inr,is_active FROM products ORDER BY id DESC LIMIT 30').fetchall()
+                buttons = [[InlineKeyboardButton(text=f"{'🟢' if r['is_active'] else '🔴'} {str(r['name'])[:28]} · ₹{r['price_inr']}", callback_data=f'ca:product:{clone_id}:{r["id"]}', style='primary')] for r in rows]
+                buttons += [[InlineKeyboardButton(text='➕ Add Product', callback_data=f'ca:addproduct:{clone_id}', style='success')], [InlineKeyboardButton(text='⬅️ Admin Home', callback_data=f'ca:home:{clone_id}', style='danger')]]
+                await call.message.edit_text('<b>📦 PRODUCT MANAGEMENT</b>\nSelect a product:', reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+            elif action == 'product':
+                parts = call.data.split(':'); pid = int(parts[3])
+                r = con.execute('SELECT * FROM products WHERE id=?', (pid,)).fetchone()
+                if not r: return await call.answer('Product not found.', show_alert=True)
+                txt = (f'<b>📦 {escape(str(r["name"]))}</b>\nID: <code>{pid}</code>\nCategory: {escape(str(r["category"]))}\nPrice: ₹{r["price_inr"]}\nStock: {r["stock"]}\nStatus: {"Active" if r["is_active"] else "Hidden"}')
+                kb = InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text='✏️ Edit Name', callback_data=f'ca:editname:{clone_id}:{pid}', style='primary'), InlineKeyboardButton(text='💰 Edit Price', callback_data=f'ca:editprice:{clone_id}:{pid}', style='primary')],
+                    [InlineKeyboardButton(text='📥 Add Stock Keys', callback_data=f'ca:addkeys:{clone_id}:{pid}', style='success')],
+                    [InlineKeyboardButton(text='👁 Toggle Visibility', callback_data=f'ca:toggle:{clone_id}:{pid}', style='success')],
+                    [InlineKeyboardButton(text='🗑 Delete Product', callback_data=f'ca:delete:{clone_id}:{pid}', style='danger')],
+                    [InlineKeyboardButton(text='⬅️ Products', callback_data=f'ca:products:{clone_id}', style='danger')],
+                ])
+                await call.message.edit_text(txt, reply_markup=kb)
+            elif action in ('editname','editprice'):
+                parts = call.data.split(':'); pid = int(parts[3])
+                await state.set_state(CentralAdminFlow.product_value)
+                await state.update_data(clone_id=clone_id, product_id=pid, edit_field=action)
+                await call.message.edit_text('Send the new product name:' if action == 'editname' else 'Send the new price in INR (number only):', reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Cancel', callback_data=f'ca:product:{clone_id}:{pid}', style='danger')]]))
+            elif action == 'toggle':
+                pid = int(call.data.split(':')[3]); con.execute('UPDATE products SET is_active=CASE WHEN is_active=1 THEN 0 ELSE 1 END WHERE id=?',(pid,)); con.commit()
+                call.data=f'ca:product:{clone_id}:{pid}'
+                return await central_admin_routes(call, state)
+            elif action == 'delete':
+                pid = int(call.data.split(':')[3]); con.execute('DELETE FROM product_keys WHERE product_id=?',(pid,)); con.execute('DELETE FROM products WHERE id=?',(pid,)); con.commit()
+                call.data=f'ca:products:{clone_id}'
+                return await central_admin_routes(call, state)
+            elif action == 'addkeys':
+                pid = int(call.data.split(':')[3])
+                await state.set_state(CentralAdminFlow.add_keys)
+                await state.update_data(clone_id=clone_id, product_id=pid)
+                await call.message.edit_text('Send stock keys, one key per line:')
+            elif action == 'addproduct':
+                await state.set_state(CentralAdminFlow.add_category)
+                await state.update_data(clone_id=clone_id)
+                await call.message.edit_text('Send the new product category name:')
+            elif action == 'users':
+                await state.set_state(CentralAdminFlow.user_lookup)
+                await state.update_data(clone_id=clone_id)
+                await call.message.edit_text('Send a user Telegram ID to look up:')
+            elif action == 'orders':
+                rows = con.execute('SELECT id,user_id,product_name,price_paid,purchase_date FROM orders ORDER BY id DESC LIMIT 15').fetchall()
+                text_rows = [f'#{r["id"]} · UID <code>{r["user_id"]}</code> · {escape(str(r["product_name"]))} · ₹{r["price_paid"]} · {escape(str(r["purchase_date"]))}' for r in rows]
+                await call.message.edit_text('<b>🧾 RECENT ORDERS</b>\n\n' + ('\n'.join(text_rows) if text_rows else 'No orders yet.'), reply_markup=central_admin_kb(clone_id))
+            elif action == 'tickets':
+                rows = con.execute("SELECT id,user_id,message,created_at FROM tickets WHERE status='Open' ORDER BY id DESC LIMIT 10").fetchall()
+                buttons = [[InlineKeyboardButton(text=f'Ticket #{r["id"]} · UID {r["user_id"]}', callback_data=f'ca:ticket:{clone_id}:{r["id"]}', style='primary')] for r in rows]
+                buttons.append([InlineKeyboardButton(text='⬅️ Admin Home', callback_data=f'ca:home:{clone_id}', style='danger')])
+                await call.message.edit_text('<b>🎫 OPEN TICKETS</b>\nSelect a ticket:', reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+            elif action == 'ticket':
+                tid = int(call.data.split(':')[3]); r = con.execute('SELECT id,user_id,message,created_at FROM tickets WHERE id=?',(tid,)).fetchone()
+                if not r: return await call.answer('Ticket not found.', show_alert=True)
+                await state.set_state(CentralAdminFlow.ticket_reply); await state.update_data(clone_id=clone_id,ticket_id=tid,user_id=r['user_id'])
+                await call.message.edit_text(f'<b>🎫 Ticket #{tid}</b>\nUser: <code>{r["user_id"]}</code>\n\n{escape(str(r["message"] or "[attachment]"))}\n\nSend your reply as a message:')
+        await call.answer()
+    except Exception as e:
+        log.exception('Central admin action failed')
+        await call.answer(f'Admin error: {str(e)[:130]}', show_alert=True)
+
+
+@dp.message(CentralAdminFlow.product_value)
+async def central_product_value(message: Message, state: FSMContext):
+    d=await state.get_data(); cid=int(d['clone_id']); pid=int(d['product_id']); field=d['edit_field']
+    if not can_manage_clone(message.from_user.id,cid): return await state.clear()
+    value=(message.text or '').strip()
+    try:
+        with tenant_conn(cid) as con:
+            if field=='editprice':
+                price=float(value)
+                if price<0: raise ValueError
+                con.execute('UPDATE products SET price_inr=? WHERE id=?',(price,pid))
+            else:
+                if not value or len(value)>120: raise ValueError
+                con.execute('UPDATE products SET name=? WHERE id=?',(value,pid))
+            con.commit()
+        await state.clear(); await message.answer('✅ Product updated. Open My Bots → Admin Panel to continue.')
+    except Exception:
+        await message.answer('Invalid value. Please send a valid name or non-negative price.')
+
+
+@dp.message(CentralAdminFlow.add_keys)
+async def central_add_keys(message: Message, state: FSMContext):
+    d=await state.get_data(); cid=int(d['clone_id']); pid=int(d['product_id'])
+    keys=[x.strip() for x in (message.text or '').splitlines() if x.strip()]
+    if not keys: return await message.answer('Send at least one key, one per line.')
+    if not can_manage_clone(message.from_user.id,cid): return await state.clear()
+    try:
+        with tenant_conn(cid) as con:
+            for key in keys: con.execute('INSERT INTO product_keys(product_id,key_text,is_used) VALUES(?,?,0)',(pid,key))
+            con.execute('UPDATE products SET stock=COALESCE(stock,0)+? WHERE id=?',(len(keys),pid))
+            con.commit()
+        await state.clear(); await message.answer(f'✅ Added {len(keys)} stock keys to this clone.')
+    except Exception as e: await message.answer(f'Could not add keys: {escape(str(e)[:130])}')
+
+
+@dp.message(CentralAdminFlow.add_category)
+async def central_add_category(message: Message, state: FSMContext):
+    value=(message.text or '').strip()
+    if not value: return await message.answer('Send a category name.')
+    await state.update_data(category=value); await state.set_state(CentralAdminFlow.add_name)
+    await message.answer('Send the product name:')
+
+@dp.message(CentralAdminFlow.add_name)
+async def central_add_name(message: Message, state: FSMContext):
+    value=(message.text or '').strip()
+    if not value: return await message.answer('Send a product name.')
+    await state.update_data(name=value); await state.set_state(CentralAdminFlow.add_price)
+    await message.answer('Send the selling price in INR:')
+
+@dp.message(CentralAdminFlow.add_price)
+async def central_add_price(message: Message, state: FSMContext):
+    try:
+        price=float((message.text or '').strip())
+        if price<0: raise ValueError
+    except ValueError: return await message.answer('Send a valid non-negative number.')
+    d=await state.get_data(); cid=int(d['clone_id'])
+    if not can_manage_clone(message.from_user.id,cid): return await state.clear()
+    try:
+        with tenant_conn(cid) as con:
+            con.execute('INSERT INTO products(category,panel_name,name,price_inr,reseller_price,stock,apk_link,validity,device_limit,is_active) VALUES(?,?,?,?,?,?,?,?,?,1)',(d['category'],'',d['name'],price,0.0,0,'','Lifetime','1 Device'))
+            con.commit()
+        await state.clear(); await message.answer('✅ Product created. Add stock keys from the product management screen in a later update.')
+    except Exception as e:
+        await message.answer(f'Could not create product: {escape(str(e)[:150])}')
+
+
+@dp.message(CentralAdminFlow.user_lookup)
+async def central_user_lookup(message: Message, state: FSMContext):
+    d=await state.get_data(); cid=int(d['clone_id']); raw=(message.text or '').strip()
+    try: uid=int(raw)
+    except ValueError: return await message.answer('Please send a numeric Telegram user ID.')
+    if not can_manage_clone(message.from_user.id,cid): return await state.clear()
+    try:
+        with tenant_conn(cid) as con:
+            u=con.execute('SELECT user_id,first_name,username,balance,is_banned,is_vip,is_reseller FROM users WHERE user_id=?',(uid,)).fetchone()
+        if not u: return await message.answer('User not found in this store database.')
+        await state.clear()
+        kb=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text='➕ Add Balance',callback_data=f'ca:addbal:{cid}:{uid}',style='success'),InlineKeyboardButton(text='➖ Remove Balance',callback_data=f'ca:minusbal:{cid}:{uid}',style='danger')],
+            [InlineKeyboardButton(text='⬅️ Admin Home',callback_data=f'ca:home:{cid}',style='primary')]])
+        await message.answer(f'<b>👤 USER</b>\nName: {escape(str(u["first_name"] or ""))}\nUsername: @{escape(str(u["username"] or ""))}\nID: <code>{uid}</code>\nBalance: ₹{u["balance"]:.2f}\nBanned: {bool(u["is_banned"])}\nVIP: {bool(u["is_vip"])}\nReseller: {bool(u["is_reseller"])}',reply_markup=kb)
+    except Exception as e: await message.answer(f'Lookup failed: {escape(str(e)[:150])}')
+
+
+@dp.callback_query(F.data.startswith(('ca:addbal:','ca:minusbal:')))
+async def central_balance_start(call: CallbackQuery, state: FSMContext):
+    try: _,action,cid,uid=call.data.split(':'); cid=int(cid); uid=int(uid)
+    except Exception: return await call.answer('Invalid request.',show_alert=True)
+    if not can_manage_clone(call.from_user.id,cid): return await call.answer('Not authorized.',show_alert=True)
+    await state.set_state(CentralAdminFlow.balance_amount); await state.update_data(clone_id=cid,user_id=uid,operation=action)
+    await call.message.answer('Send amount in INR:')
+    await call.answer()
+
+@dp.message(CentralAdminFlow.balance_amount)
+async def central_balance_save(message: Message, state: FSMContext):
+    d=await state.get_data(); cid=int(d['clone_id']); uid=int(d['user_id'])
+    try:
+        amount=float((message.text or '').strip())
+        if amount<=0: raise ValueError
+    except ValueError: return await message.answer('Enter a positive amount.')
+    if not can_manage_clone(message.from_user.id,cid): return await state.clear()
+    op=d['operation']
+    try:
+        with tenant_conn(cid) as con:
+            if op=='ca:addbal': con.execute('UPDATE users SET balance=balance+? WHERE user_id=?',(amount,uid))
+            else: con.execute('UPDATE users SET balance=MAX(0,balance-?) WHERE user_id=?',(amount,uid))
+            con.commit()
+        await state.clear(); await message.answer('✅ Wallet updated in this clone only.')
+    except Exception as e: await message.answer(f'Wallet update failed: {escape(str(e)[:120])}')
+
+
+@dp.message(CentralAdminFlow.ticket_reply)
+async def central_ticket_reply(message: Message, state: FSMContext):
+    d=await state.get_data()
+    if 'platform_ticket_id' in d:
+        if not is_owner(message.from_user.id): return await state.clear()
+        tid=int(d['platform_ticket_id']); uid=int(d['platform_user_id']); body=(message.text or '').strip()
+        if not body: return await message.answer('Please send a text reply.')
+        now=datetime.utcnow().isoformat()
+        with db() as c:
+            row=c.execute("SELECT id FROM platform_tickets WHERE id=? AND status='Open'",(tid,)).fetchone()
+            if not row: await state.clear(); return await message.answer('This ticket is already closed.')
+            c.execute('INSERT INTO platform_ticket_messages(ticket_id,sender_id,sender_role,body,created_at) VALUES(?,?,?,?,?)',(tid,message.from_user.id,'admin',body,now))
+            c.execute('UPDATE platform_tickets SET updated_at=? WHERE id=?',(now,tid))
+        try: await bot.send_message(uid,f'<b>💬 ADMIN REPLY · TICKET #{tid}</b>\n\n{escape(body)}',reply_markup=platform_support_kb(tid))
+        except Exception: pass
+        await state.clear(); return await message.answer(f'<b>Reply delivered to Ticket #{tid}.</b>',reply_markup=owner_kb())
+    cid=int(d['clone_id']); uid=int(d['user_id']); tid=int(d['ticket_id'])
+    if not can_manage_clone(message.from_user.id,cid): return await state.clear()
+    row=get_clone(cid)
+    try:
+        # Use the clone bot token to deliver the reply to the customer.
+        envfile=Path(row['workdir'])/'.env'; token=''
+        for line in envfile.read_text().splitlines():
+            if line.startswith('BOT_TOKEN='): token=line.split('=',1)[1]
+        customer_bot=Bot(token)
+        await customer_bot.send_message(uid, f'💬 <b>Support reply — Ticket #{tid}</b>\n\n{escape(message.text or "")}', parse_mode='HTML')
+        await customer_bot.session.close()
+        with tenant_conn(cid) as con:
+            con.execute("UPDATE tickets SET status='Closed' WHERE id=?",(tid,)); con.commit()
+        await state.clear(); await message.answer('✅ Reply delivered and ticket closed.')
+    except Exception as e: await message.answer(f'Could not deliver reply: {escape(str(e)[:140])}')
+
+
+async def main():
+    init_db()
+    build_template_admin_router()
+    me = await bot.get_me()
+    log.info('Starting manager bot @%s', me.username)
+    await dp.start_polling(bot)
+
+if __name__ == '__main__':
+    try:
+        asyncio.run(main())
+    except (KeyboardInterrupt, SystemExit):
+        pass
